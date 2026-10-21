@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "husk"
-version = "0.1.0"
+version = "0.2.0"
 description = "A minimal, domain-agnostic agent kernel: an LLM in a tool-using loop. Under 800 SLOC, one runtime dependency."
 readme = "README.md"
 license = { text = "MIT" }

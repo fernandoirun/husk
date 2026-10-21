@@ -1,8 +1,7 @@
-"""Safety rails: iteration/time caps, a command policy, and an approval hook.
+"""Safety rails: caps, timeout, a command policy, and an approval hook. See DECISIONS.md #8.
 
-These are deliberately *generic* (domain-agnostic). The deny list only blocks
-things that are dangerous to the *host* regardless of task; anything more
-specific belongs in a plugin, not the core.
+Generic/host-protecting only. A deny match is a HARD block (never approved); the
+sandbox remains the real boundary -- the policy is a cheap tripwire and a HITL gate.
 """
 from __future__ import annotations
 
@@ -10,51 +9,98 @@ import re
 from dataclasses import dataclass, field
 from typing import Callable
 
-# Generic, host-protecting deny patterns. Matched against the string form of a
-# tool call's arguments. These are not a security boundary by themselves (the
-# sandbox is) -- they are a cheap first filter and a HITL trigger.
-DEFAULT_DENY = [
-    r"\brm\s+-rf\s+/(?!\w)",            # wipe filesystem root
-    r"\bmkfs\b",                         # format a filesystem
-    r"\bdd\s+if=.*\bof=/dev/",           # overwrite a raw device
-    r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:",  # classic fork bomb
-    r"\b(shutdown|reboot|halt|poweroff)\b",       # kill the host
-]
+# Host-destructive patterns, matched against the joined argument leaves. The rm
+# alternatives also cover POSIX, ~, and Windows/Git-Bash drive-root forms.
+DEFAULT_DENY = (
+    # rm -rf of a host ROOT (/, ~, a /c/ drive root, C:\ ...), not an ordinary path.
+    r"\brm\s+-[\w-]*f[\w-]*\s+['\"]?(?:/|~|/[A-Za-z]|[A-Za-z]:[\\/]?)['\"]?[\\/*]*\s*(?:$|[;&|])",
+    r"\bmkfs\b",
+    r"\bdd\s+if=.*\bof=/dev/",
+    r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:",                          # fork bomb
+    r"(?:^|[;&|]\s*)(?:sudo\s+)?(?:shutdown|reboot|halt|poweroff)\b",
+    r"(?i)\bformat(?:\.com)?\s+[a-z]:",
+)
+RISKY = "risky tool"
 
 
 def _always_yes(prompt: str) -> bool:
-    """Default HITL hook: auto-approve (non-interactive runs)."""
     return True
+
+
+def _leaves(v):
+    """Yield the string leaves of nested dicts/lists, so list-valued args are checked too."""
+    if isinstance(v, dict):
+        for x in v.values():
+            yield from _leaves(x)
+    elif isinstance(v, (list, tuple)):
+        for x in v:
+            yield from _leaves(x)
+    else:
+        yield str(v)
 
 
 @dataclass
 class Safety:
-    """Bundle of safety limits applied by the agent loop.
+    """Caps and command policy applied by the loop.
 
-    max_steps: hard cap on loop iterations (prevents runaway loops / cost).
-    wall_clock_s: wall-clock timeout for the whole run.
-    deny: regex patterns that force a call through HITL approval.
-    allow: if non-empty, *only* calls matching one of these skip HITL;
-        everything else is treated as risky. (Opt-in allowlist mode.)
-    hitl: callable(prompt)->bool. Return True to approve a risky/denied call.
+    deny: patterns that HARD-block a call. allow: if set, every argument leaf
+    must fullmatch one (a restriction; a miss forces review). rules: callables
+    (tool, args)->'deny'|'ask'|'allow'|None for plugins to own trust for their
+    own tools. hitl: callable(prompt)->bool reviewer, or None for unattended.
     """
 
     max_steps: int = 12
     wall_clock_s: float = 300.0
-    deny: list = field(default_factory=lambda: list(DEFAULT_DENY))
-    allow: list = field(default_factory=list)
-    hitl: Callable[[str], bool] = _always_yes
+    deny: tuple = DEFAULT_DENY
+    allow: tuple = ()
+    hitl: Callable[[str], bool] | None = _always_yes
+    max_output: int = 16000
+    rules: list = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self._deny = [re.compile(p) for p in self.deny]
         self._allow = [re.compile(p) for p in self.allow]
 
+    def decide(self, tool, args: dict) -> tuple[str, str]:
+        """Return (verdict, reason), verdict in {'deny','ask','allow'}; fixed precedence."""
+        leaves = list(_leaves(args))
+        hay = " ".join(leaves)
+        verdicts = [r(tool, args) for r in self.rules]
+        if any(p.search(hay) for p in self._deny) or "deny" in verdicts:
+            return "deny", "host-destructive or disallowed action"
+        if "ask" in verdicts:
+            return "ask", "plugin rule"
+        if self._allow and not all(any(p.fullmatch(leaf) for p in self._allow) for leaf in leaves):
+            return "ask", "not allowlisted"
+        if "allow" in verdicts:
+            return "allow", "plugin rule"
+        if tool.risky:
+            return "ask", RISKY
+        return "allow", "safe"
+
+    def check(self, tool, args: dict) -> tuple[bool, str]:
+        """Authorise a call. Deny is absolute; 'ask' consults hitl. Never raises."""
+        if type(self).approve is not Safety.approve:  # preserve a subclass's override
+            ok = bool(self.approve(tool, args))
+            return ok, "custom" if ok else "policy: custom approve"
+        try:
+            verdict, reason = self.decide(tool, args)
+            if verdict == "deny":
+                return False, f"policy: {reason}"
+            if verdict == "allow":
+                return True, "safe"
+            if self.hitl is None:  # unattended: only a merely-risky tool may run
+                return (reason == RISKY), ("auto: risky" if reason == RISKY else f"policy: {reason} (no reviewer)")
+            return bool(self.hitl(f"Approve tool {tool.name!r} ({reason})? args={args!r}")), "hitl"
+        except Exception as e:
+            return False, f"policy: reviewer raised {type(e).__name__}"
+
     def approve(self, tool, args: dict) -> bool:
-        """Decide whether a tool call may run. Risky calls defer to ``hitl``."""
-        haystack = " ".join(str(v) for v in args.values())
-        risky = tool.risky or any(p.search(haystack) for p in self._deny)
-        if self._allow and not any(p.search(haystack) for p in self._allow):
-            risky = True
-        if not risky:
-            return True
-        return bool(self.hitl(f"Approve tool '{tool.name}'? args={args}"))
+        """Backward-compatible boolean decision."""
+        return self.check(tool, args)[0]
+
+    def describe(self) -> dict:
+        return {"max_steps": self.max_steps, "wall_clock_s": self.wall_clock_s,
+                "max_output": self.max_output, "deny": list(self.deny), "allow": list(self.allow),
+                "rules": [getattr(r, "__name__", "rule") for r in self.rules],
+                "hitl": self.hitl is not None and self.hitl is not _always_yes}

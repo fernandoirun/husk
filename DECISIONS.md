@@ -161,7 +161,82 @@ pero no suficientes.
 
 ---
 
+## 13. v2 — robustez de contrato y medición nativa
+
+Tras un segundo análisis línea a línea (6 lentes independientes + síntesis +
+crítica) se amplió el núcleo en dos frentes, sin romper la API pública (todo
+aditivo) y con un paso de limpieza previo que liberó presupuesto (609 → 560
+antes de añadir nada; final 675/800, sigue con 1 dependencia).
+
+**Contrato del bucle más fuerte (`loop.py`, `tools/base.py`, `safety.py`):**
+- El `_dispatch` nunca lanza ante argumentos mal formados: un dict en vez de
+  string, un JSON que no es objeto (`null`, `[1]`, `"x"`), o kwargs que el
+  esquema no declara (se descartan y se avisa al modelo).
+- Una herramienta que devuelve algo que no es string (dict/list/None) se
+  codifica a JSON en vez de romper la siguiente petición; los dict/list se
+  guardan además como resultado estructurado en `RunResult.records`.
+- Truncado de salida centralizado (`clip`) aplicado a **toda** herramienta, no
+  solo a la de shell (`Safety.max_output`).
+- Nombres de herramienta validados (`[A-Za-z0-9_-]{1,64}`) y duplicados
+  rechazados en el constructor del `Agent`.
+- Se sintetiza el `id` de una llamada cuando el servidor lo omite, para que los
+  turnos con varias llamadas sigan siendo válidos.
+
+**Proveedor resiliente y medible (`providers/openai_compat.py`):**
+- Reintentos acotados ante errores transitorios (429/5xx, errores de red), con
+  respeto a `Retry-After` y backoff; no reintenta si la cuota está agotada.
+- Errores HTTP legibles (incluyen el cuerpo), configurables por entorno
+  (`HUSK_TIMEOUT`, `HUSK_MAX_RETRIES`).
+- Parámetros de muestreo fijables (`HUSK_PARAMS`, p. ej. `temperature`, `seed`)
+  para que un run sea repetible; nunca pueden sobrescribir `model`/`messages`.
+- Captura de uso acumulado (`usage`: tokens de prompt/completion, cacheados y de
+  razonamiento, llamadas, tiempo, reintentos) y `last_meta` por llamada.
+
+**Medición nativa (`context.py`, `loop.py`, `cli.py`):**
+- `RunResult`: respuesta, razón de término (`final`/`step_limit`/`timeout`/
+  `provider_error`), pasos, tiempo, uso de tokens, conteos (ok/error/invalid/
+  denied) y resultados estructurados. `Agent.run()` sigue devolviendo el string;
+  `Agent.run_result()` devuelve el objeto completo. Reentrante (sin estado por
+  run en `self`).
+- Log JSONL auto-descriptivo: cada evento lleva `run_id`; `run_start` incluye
+  un manifiesto con `config_sha` (agrupa barridos de benchmark por
+  configuración, sin secretos) y la versión; `run_end` se emite en **toda**
+  salida con el `RunResult`. Un run queda agrupable y reproducible desde su log.
+- El CLI devuelve códigos de salida (`0` final, `3` degradado, `4` error de
+  proveedor) para que un arnés distinga éxito de degradación.
+
+**Seguro por diseño, de verdad (`safety.py`, `sandbox/container.py`, `cli.py`):**
+- La política tiene precedencia fija (deny > ask > allowlist > regla-allow >
+  risky > allow). Un **deny es bloqueo duro**: ni el revisor humano lo aprueba
+  (antes solo disparaba una aprobación que auto-decía que sí). Patrones de deny
+  revisados para cubrir raíces del host en POSIX y Windows/Git-Bash
+  (`/`, `~`, `/c/`, `C:\`), sin falsos positivos en rutas normales.
+- `allow` pasa a ser una restricción por "hoja" de argumento (el comando entero
+  debe encajar), y las reglas de plugin (`rules`) permiten que la capa de
+  dominio imponga su propia política sin tocar el núcleo.
+- Revisor a prueba de fallos: si el hook HITL lanza una excepción, se **deniega**
+  en vez de caerse. Sin terminal para aprobar (no-TTY), también se deniega.
+- El subclaseo de `approve()` se sigue respetando como punto de decisión.
+- Sandbox local: entorno **saneado** (no hereda las variables del host, así que
+  la API key no llega a los comandos del modelo), `HOME`/temp dentro del
+  sandbox, salida acotada en memoria, y **timeout real** que mata el árbol de
+  procesos (un proceso en segundo plano ya no sobrevive al timeout ni al cierre).
+  El script del comando vive fuera del directorio visible por el agente.
+- El CLI **falla cerrado**: sin Docker no ejecuta en el host salvo opt-in
+  explícito (`--no-docker` o `--approve`); `--require-isolation` lo exige.
+- `Sandbox.describe()` y `Safety.describe()` alimentan el manifiesto (`config_sha`).
+
+**Por qué:** las tres promesas de la tesis — seguro, auditable y **medido en
+cobertura/coste/tiempo** — exigían que fuesen ciertas en el núcleo, no en la
+intención. Esto es lo que lo diferencia como base neutra sobre la que montar
+plugins y medirlos en benchmarks públicos.
+
+**Resultado v2:** 609 → 751 SLOC (< 800), 1 dependencia, 56 tests, API pública
+aditiva (solo crece). Versión 0.2.0.
+
 ## Próximos pasos
 
-- Capa de herramientas especializadas como plugins, sin tocar el núcleo.
-- Métricas reproducibles sobre benchmarks públicos.
+- Capa de herramientas especializadas como plugins, sin tocar el núcleo
+  (usa `tools=` / factorías que reciben el sandbox, `Safety.rules`, y retornos
+  dict/list que sobreviven en `RunResult.records`).
+- Un arnés `run_task(...)` y métricas reproducibles sobre benchmarks públicos.

@@ -1,76 +1,56 @@
-"""The tool plugin interface.
+"""Tool plugin interface + output helpers. See DECISIONS.md #5.
 
-A *tool* is the only thing that lets an agent *act* instead of just talk.
-Here a tool is a named, described, JSON-schema'd Python callable. The core never
-hard-codes any capability: you add new ones by constructing a ``Tool`` and
-handing it to the ``Agent``. That is the whole plugin mechanism -- no registry,
-no entry points, no base class to subclass. Minimalism on purpose.
+A tool is a named, described, JSON-schema'd callable. Adding one is the whole
+plugin mechanism: construct a Tool (or use @tool) and hand it to the Agent.
 """
 from __future__ import annotations
 
+import re
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
+_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
+
+@dataclass(eq=False)
 class Tool:
-    """Wrap a Python function as an LLM-callable tool.
+    """An LLM-callable capability.
 
-    Args:
-        name: unique identifier the model emits to call this tool.
-        description: tells the model *when* to reach for it. Write it well:
-            this is the model's only documentation.
-        parameters: JSON Schema (OpenAI function-calling format) describing the
-            arguments. The model fills these in; we pass them as kwargs.
-        func: the implementation. Receives the arguments as kwargs and must
-            return a string (what the model observes next).
-        risky: if True, the safety layer routes every call through the
-            human-in-the-loop approval hook before it runs.
+    name: unique id the model emits (``[A-Za-z0-9_-]{1,64}``).
+    description: tells the model when to use it (its only documentation).
+    parameters: JSON Schema of the arguments (OpenAI function-calling format).
+    func: implementation; receives validated kwargs and returns a str (or any
+        JSON-serialisable value, which the kernel encodes before the model sees it).
+    risky: if True, every call is routed through the safety approval path.
     """
 
-    def __init__(
-        self,
-        name: str,
-        description: str,
-        parameters: dict,
-        func: Callable[..., str],
-        *,
-        risky: bool = False,
-    ) -> None:
-        self.name = name
-        self.description = description
-        self.parameters = parameters
-        self.func = func
-        self.risky = risky
+    name: str
+    description: str
+    parameters: dict
+    func: Callable[..., Any]
+    risky: bool = field(default=False, kw_only=True)
+
+    def __post_init__(self) -> None:
+        if not _NAME.fullmatch(self.name):
+            raise ValueError(f"invalid tool name {self.name!r}: must match [A-Za-z0-9_-]{{1,64}}")
 
     def spec(self) -> dict:
-        """Return the OpenAI tool spec advertised to the model."""
-        return {
-            "type": "function",
-            "function": {
-                "name": self.name,
-                "description": self.description,
-                "parameters": self.parameters,
-            },
-        }
+        """The OpenAI tool spec advertised to the model."""
+        return {"type": "function", "function": {
+            "name": self.name, "description": self.description, "parameters": self.parameters}}
 
-    def __call__(self, **kwargs: Any) -> str:
+    def __call__(self, **kwargs: Any) -> Any:
         return self.func(**kwargs)
 
 
 def tool(name: str, description: str, parameters: dict, *, risky: bool = False):
-    """Decorator form of :class:`Tool`.
+    """Decorator form of :class:`Tool`."""
+    return lambda func: Tool(name, description, parameters, func, risky=risky)
 
-    Example::
 
-        @tool("add", "Add two integers", {
-            "type": "object",
-            "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
-            "required": ["a", "b"],
-        })
-        def add(a, b):
-            return str(a + b)
-    """
-
-    def wrap(func: Callable[..., str]) -> Tool:
-        return Tool(name, description, parameters, func, risky=risky)
-
-    return wrap
+def clip(text: str, limit: int) -> str:
+    """Truncate text to `limit` chars keeping head and tail; `limit` <= 0 disables."""
+    if limit <= 0 or len(text) <= limit:
+        return text
+    h = limit // 2
+    return f"{text[:h]}\n...[{len(text) - limit} chars truncated]...\n{text[-h:]}"

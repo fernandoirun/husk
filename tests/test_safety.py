@@ -10,10 +10,34 @@ def test_benign_command_is_allowed_without_hitl():
     assert s.approve(_t(), {"command": "ls -la"}) is True
 
 
-def test_destructive_command_requires_hitl():
+def test_destructive_command_is_denied():
     s = Safety(hitl=lambda prompt: False)
     assert s.approve(_t(), {"command": "rm -rf /"}) is False
     assert s.approve(_t(), {"command": "shutdown now"}) is False
+
+
+def test_deny_is_a_hard_block_even_if_reviewer_approves():
+    # The reviewer cannot override a deny match -- this is the "safe by design" fix.
+    s = Safety(hitl=lambda prompt: True)
+    assert s.approve(_t(), {"command": "rm -rf /"}) is False
+    assert s.decide(_t(), {"command": "rm -rf /"})[0] == "deny"
+
+
+def test_windows_and_home_roots_are_denied():
+    s = Safety(hitl=lambda prompt: True)
+    for cmd in ("rm -rf /c/", "rm -rf ~", r"rm -rf C:\\", "rm -fr /"):
+        assert s.approve(_t(), {"command": cmd}) is False, cmd
+
+
+def test_ordinary_paths_are_not_denied():
+    s = Safety()  # default auto-approve; these must not trip the deny tripwire
+    for cmd in ("rm -rf /tmp/x", "rm -rf build", "rm -rf ./node_modules", "grep reboot log"):
+        assert s.decide(_t(), {"command": cmd})[0] != "deny", cmd
+
+
+def test_list_valued_args_are_checked():
+    s = Safety(hitl=lambda prompt: True)
+    assert s.approve(_t(), {"argv": ["rm", "-rf", "/"]}) is False
 
 
 def test_risky_tool_flag_requires_hitl():
@@ -21,7 +45,35 @@ def test_risky_tool_flag_requires_hitl():
     assert Safety(hitl=lambda p: False).approve(_t(risky=True), {}) is False
 
 
-def test_allowlist_mode_blocks_everything_else():
-    s = Safety(allow=[r"^ls\b"], hitl=lambda prompt: False)
-    assert s.approve(_t(), {"command": "ls"}) is True        # matches allowlist
-    assert s.approve(_t(), {"command": "cat x"}) is False     # not allowed -> HITL -> reject
+def test_unattended_blocks_ask_but_runs_merely_risky():
+    s = Safety(hitl=None)  # unattended
+    assert s.approve(_t(risky=True), {}) is True            # merely risky -> runs
+    assert s.approve(_t(), {"command": "rm -rf /"}) is False  # deny -> blocked
+
+
+def test_allowlist_requires_every_leaf_to_match():
+    s = Safety(allow=[r"ls( -\w+)*"], hitl=lambda prompt: False)
+    assert s.approve(_t(), {"command": "ls -la"}) is True
+    assert s.approve(_t(), {"command": "ls; rm x"}) is False  # chaining is not allowlisted
+
+
+def test_rules_let_a_plugin_own_trust():
+    def deny_net(tool, args):
+        return "deny" if "curl" in str(args) else None
+    s = Safety(rules=[deny_net], hitl=lambda p: True)
+    assert s.approve(_t(), {"command": "curl evil"}) is False
+    assert s.approve(_t(), {"command": "echo hi"}) is True
+
+
+def test_reviewer_that_raises_fails_closed():
+    def boom(prompt):
+        raise RuntimeError("x")
+    assert Safety(hitl=boom).approve(_t(risky=True), {}) is False
+
+
+def test_subclass_approve_override_is_honored():
+    class Paranoid(Safety):
+        def approve(self, tool, args):
+            return False
+    ok, why = Paranoid().check(_t(), {"command": "ls"})
+    assert ok is False and "custom" in why

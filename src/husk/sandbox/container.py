@@ -1,34 +1,37 @@
-"""Ephemeral, isolated execution sandbox.
+"""Ephemeral, isolated execution sandbox. See DECISIONS.md #7.
 
-Tier 1 (preferred): a throwaway Docker container -- no network by default,
-non-root, all capabilities dropped, read-only rootfs with writable tmpfs for
-/work and /tmp, CPU/memory/PID limited, auto-removed on exit. This is the real
-isolation boundary for anything the model decides to run.
+Tier 1 (Docker): a throwaway container -- no network, non-root, caps dropped,
+read-only rootfs with writable tmpfs, CPU/memory/PID limited, auto-removed. The
+real isolation boundary.
 
-Tier 0 (fallback): a subprocess confined to a temporary working directory on
-the host. This has NO real isolation; it exists so the framework still runs
-(with a loud warning) on machines without Docker. It prefers a POSIX shell
-(sh/bash, e.g. Git Bash on Windows) so model-emitted commands behave like they
-would in the container; if only cmd.exe is available it uses that and tells the
-model so via the shell hint.
+Tier 0 (local fallback): a subprocess in a temp workdir with a SCRUBBED
+environment (host vars are not inherited, so secrets like the API key never
+reach model commands), a bounded output capture, and a real timeout that kills
+the whole process group. It has NO isolation and warns loudly; use it only for
+development or with an explicit opt-in.
 
-We talk to Docker via its CLI (subprocess), not a Python SDK -- that keeps the
-runtime dependency count at one (httpx) and avoids a heavy client library.
+Docker is driven via its CLI, keeping the one-dependency budget (httpx).
 """
 from __future__ import annotations
 
+import collections
+import contextlib
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
+
+_GROUP = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
+_ENV_KEEP = ("PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "LANG", "LC_ALL", "TERM")
+_UTF8 = {"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
 
 
 def has_docker() -> bool:
-    """True only if the docker CLI exists AND the daemon answers. Probing the
-    daemon (not just the binary) lets 'auto' fall back to local when Docker is
-    installed but not running."""
+    """True only if the docker CLI exists AND the daemon answers."""
     if shutil.which("docker") is None:
         return False
     try:
@@ -42,14 +45,11 @@ def _pick_local_shell() -> tuple[str, bool]:
     sh = shutil.which("sh") or shutil.which("bash")
     if sh:
         return sh, True
-    if os.name == "nt":
-        return "cmd", False
-    return "sh", True
+    return ("cmd", False) if os.name == "nt" else ("sh", True)
 
 
-def _on_rm_error(func, path, _exc):
-    """Windows often blocks deleting read-only/locked files; clear the bit and
-    retry, and warn (auditably) if it still fails rather than leak silently."""
+def _force_rm(func, path, _exc):
+    """Clear a read-only bit and retry a failed removal; warn if it still fails."""
     try:
         os.chmod(path, stat.S_IWRITE)
         func(path)
@@ -57,46 +57,87 @@ def _on_rm_error(func, path, _exc):
         sys.stderr.write(f"husk: WARNING - could not remove {path}; sandbox may have leaked\n")
 
 
+def _kill_tree(p: subprocess.Popen) -> None:
+    """Kill the process group of p (reaps backgrounded children). Best effort."""
+    with contextlib.suppress(OSError):
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
+        else:
+            os.killpg(p.pid, signal.SIGKILL)
+    with contextlib.suppress(OSError):
+        p.kill()
+
+
+def _pump(stream, cap: int, out: dict) -> None:
+    """Drain `stream` into a bounded head+tail buffer (memory-safe on floods)."""
+    half, head, tail, tail_len, total = cap // 2, bytearray(), collections.deque(), 0, 0
+    while True:
+        chunk = stream.read(65536)
+        if not chunk:
+            break
+        total += len(chunk)
+        if len(head) < half:
+            take = half - len(head)
+            head += chunk[:take]
+            chunk = chunk[take:]
+        if chunk:
+            tail.append(chunk)
+            tail_len += len(chunk)
+            while tail_len > half and len(tail) > 1:
+                tail_len -= len(tail.popleft())
+    out.update(head=bytes(head), tail=b"".join(tail), total=total)
+
+
+def _bounded_run(argv, cwd, env, timeout, cap) -> tuple[int | None, bytes]:
+    """Run argv with a real timeout and bounded output. code is None on timeout."""
+    p = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **_GROUP)
+    buf: dict = {}
+    pump = threading.Thread(target=_pump, args=(p.stdout, cap, buf), daemon=True)
+    pump.start()
+    try:
+        code = p.wait(timeout)
+    except subprocess.TimeoutExpired:
+        code = None
+    _kill_tree(p)  # reap orphans even on a clean exit, so none keep the pipe/cwd
+    pump.join(2)
+    head, tail, total = buf.get("head", b""), buf.get("tail", b""), buf.get("total", 0)
+    dropped = total - len(head) - len(tail)
+    mid = f"\n...[{dropped} bytes dropped]...\n".encode() if dropped > 0 else b""
+    return code, head + mid + tail
+
+
 class Sandbox:
-    """Context manager that owns one ephemeral execution environment.
+    """Context manager owning one ephemeral execution environment."""
 
-    Use it with ``with Sandbox() as sb: sb.exec("ls")``. The environment is
-    created on ``__enter__`` and destroyed on ``__exit__`` no matter what.
-    """
-
-    def __init__(
-        self,
-        *,
-        image: str = "python:3.11-slim",
-        network: bool = False,
-        workdir: str = "/work",
-        backend: str = "auto",   # "auto" | "docker" | "local"
-        cpus: str = "1",
-        memory: str = "512m",
-        pids: int = 256,
-        setup_timeout: float = 120.0,
-    ) -> None:
-        self.image = image
-        self.network = network
-        self.workdir = workdir
-        self.cpus = cpus
-        self.memory = memory
-        self.pids = pids
-        self.setup_timeout = setup_timeout
+    def __init__(self, *, image="python:3.11-slim", network=False, workdir="/work", backend="auto",
+                 cpus="1", memory="512m", pids=256, setup_timeout=120.0,
+                 env_passthrough=(), max_capture=1 << 20, require_isolation=False):
+        self.image, self.network, self.workdir = image, network, workdir
+        self.cpus, self.memory, self.pids, self.setup_timeout = cpus, memory, pids, setup_timeout
+        self.env_passthrough, self.max_capture = tuple(env_passthrough), max_capture
         self.backend = ("docker" if has_docker() else "local") if backend == "auto" else backend
+        if require_isolation and self.backend != "docker":
+            raise RuntimeError("isolation required but Docker is unavailable")
         self._cid: str | None = None
         self._tmp: str | None = None
-        self._shell_bin: str = "sh"
-        self._posix: bool = True
+        self._work: str | None = None
+        self._shell_bin, self._posix = "sh", True
 
     @property
     def shell_hint(self) -> str:
-        """Human-readable description of the shell commands run in, for the model."""
         if self.backend == "docker":
             return f"a POSIX shell (sh) inside the {self.image} Linux container"
         if self._posix:
             return "a POSIX shell (sh/bash)"
         return "Windows cmd.exe -- use cmd syntax (type, dir, set), not POSIX tools like cat/ls"
+
+    def describe(self) -> dict:
+        """Isolation facts for the run manifest."""
+        d = {"backend": self.backend, "isolated": bool(self._cid), "shell": self.shell_hint, "network": self.network}
+        if self._cid:
+            d.update(image=self.image, cpus=self.cpus, memory=self.memory, pids=self.pids)
+        return d
 
     # -- lifecycle --------------------------------------------------------
     def __enter__(self) -> "Sandbox":
@@ -104,86 +145,73 @@ class Sandbox:
             self._cid = self._sh([
                 "docker", "run", "-d", "--rm",
                 "--network", "bridge" if self.network else "none",
-                "--user", "1000:1000",
-                "--cap-drop", "ALL",
-                "--security-opt", "no-new-privileges",
+                "--user", "1000:1000", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                 "--read-only",
                 "--tmpfs", f"{self.workdir}:rw,uid=1000,gid=1000,size=64m",
                 "--tmpfs", "/tmp:rw,uid=1000,gid=1000,size=64m",
-                f"--cpus={self.cpus}", f"--memory={self.memory}",
-                f"--pids-limit={self.pids}",
-                "-w", self.workdir,
-                self.image, "sleep", "86400",
+                f"--cpus={self.cpus}", f"--memory={self.memory}", f"--pids-limit={self.pids}",
+                "-e", "HOME=/tmp", "-e", "PYTHONUTF8=1", "-e", "PYTHONIOENCODING=utf-8",
+                "-w", self.workdir, self.image, "sleep", "86400",
             ]).strip()
         else:
             self._shell_bin, self._posix = _pick_local_shell()
-            sys.stderr.write(
-                "husk: WARNING - running WITHOUT container isolation (docker not "
-                "available). Commands execute on the host in a temp dir. Do not run "
-                "untrusted commands in this mode.\n"
-            )
             self._tmp = tempfile.mkdtemp(prefix="husk-")
+            self._work = os.path.join(self._tmp, "work")
+            os.mkdir(self._work)
+            os.mkdir(os.path.join(self._tmp, "tmp"))
+            sys.stderr.write(
+                "husk: WARNING - running WITHOUT container isolation (docker not available). "
+                "Commands run on the host in a temp dir with a scrubbed environment.\n"
+            )
         return self
 
     def __exit__(self, *exc) -> None:
-        if self.backend == "docker" and self._cid:
+        if self._cid:
             subprocess.run(["docker", "rm", "-f", self._cid], capture_output=True)
         elif self._tmp:
-            shutil.rmtree(self._tmp, onerror=_on_rm_error)
+            shutil.rmtree(self._tmp, onerror=_force_rm)
             if os.path.isdir(self._tmp):
                 sys.stderr.write(f"husk: WARNING - ephemeral sandbox dir not fully removed: {self._tmp}\n")
 
     # -- execution --------------------------------------------------------
     def exec(self, command: str, timeout: float = 60.0) -> tuple[int, str]:
         """Run a shell command in the sandbox. Returns (exit_code, output)."""
-        if self.backend == "docker":
-            if self._cid is None:
-                raise RuntimeError("Sandbox not started: use `with Sandbox() as sb: sb.exec(...)`")
-            # `timeout -s KILL` runs INSIDE the container, so the budget actually
-            # kills the process at the daemon side; the host timeout is a backstop
-            # for a stuck exec client. PYTHONUTF8 keeps child output UTF-8.
-            argv = ["docker", "exec", "-e", "PYTHONUTF8=1", "-e", "PYTHONIOENCODING=utf-8",
-                    self._cid, "timeout", "-s", "KILL", str(timeout), "sh", "-c", command]
-            cwd, env, encoding = None, None, "utf-8"
-            host_timeout = timeout + 5
-        else:
-            # Write the command to a temp script and run the file. The shell
-            # reads it from disk, so we never hit Windows list2cmdline mangling
-            # cmd.exe's quotes; works identically for sh and cmd.
-            if self._posix:
-                script = os.path.join(self._tmp, "_husk_cmd.sh")
-                with open(script, "w", encoding="utf-8", newline="\n") as f:
-                    f.write(command + "\n")
-                argv = [self._shell_bin, script]
-            else:
-                script = os.path.join(self._tmp, "_husk_cmd.cmd")
-                with open(script, "w", encoding="utf-8") as f:
-                    f.write("@echo off\r\n" + command + "\r\n")
-                argv = ["cmd", "/c", script]
-            cwd = self._tmp
-            env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
-            encoding = "oem" if (os.name == "nt" and not self._posix) else "utf-8"
-            host_timeout = timeout
-        try:
-            p = subprocess.run(argv, cwd=cwd, env=env, capture_output=True,
-                               text=True, encoding=encoding, errors="replace", timeout=host_timeout)
+        if not (self._cid or self._tmp):
+            raise RuntimeError("Sandbox not started: use `with Sandbox() as sb: sb.exec(...)`")
+        if self._cid:
+            argv = ["docker", "exec", self._cid, "timeout", "-s", "KILL", str(timeout), "sh", "-c", command]
+            try:
+                p = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8",
+                                   errors="replace", timeout=timeout + 5)
+            except subprocess.TimeoutExpired:
+                return 124, f"[timeout after {timeout}s]"
             out = (p.stdout or "") + (p.stderr or "")
-            if self.backend == "docker" and p.returncode == 137:  # 128+SIGKILL from `timeout`
-                return 124, out + f"\n[timeout after {timeout}s]"
+            if p.returncode == 137:  # 128+SIGKILL: timeout, or out-of-memory
+                return 124, out + f"\n[killed (timeout {timeout}s or memory limit {self.memory})]"
             return p.returncode, out
-        except subprocess.TimeoutExpired:
-            return 124, f"[timeout after {timeout}s]"
 
-    def _sh(self, argv: list, timeout: float | None = None) -> str:
+        # local fallback: scrubbed env, bounded output, real process-group kill
+        ext, nl = ("sh", "\n") if self._posix else ("cmd", "\r\n")
+        script = os.path.join(self._tmp, f"_husk_cmd.{ext}")  # outside the agent-visible workdir
+        with open(script, "w", encoding="utf-8", newline=nl) as f:
+            f.write(("" if self._posix else "@echo off\n") + command + "\n")
+        argv = [self._shell_bin, script] if self._posix else ["cmd", "/c", script]
+        tmp = os.path.join(self._tmp, "tmp")
+        env = {k: os.environ[k] for k in (*_ENV_KEEP, *self.env_passthrough) if k in os.environ}
+        env.update(HOME=self._work, USERPROFILE=self._work, TEMP=tmp, TMP=tmp, TMPDIR=tmp, **_UTF8)
+        code, raw = _bounded_run(argv, self._work, env, timeout, self.max_capture)
+        out = raw.decode("oem" if (os.name == "nt" and not self._posix) else "utf-8", "replace")
+        if code is None:
+            return 124, out + f"\n[timeout after {timeout}s]"
+        return code, out
+
+    def _sh(self, argv: list) -> str:
         try:
-            p = subprocess.run(argv, capture_output=True, text=True,
-                               encoding="utf-8", errors="replace",
-                               timeout=timeout if timeout is not None else self.setup_timeout)
+            p = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=self.setup_timeout)
         except subprocess.TimeoutExpired:
-            raise RuntimeError(
-                f"sandbox setup timed out after {self.setup_timeout}s "
-                "(image pull or docker daemon unresponsive?)"
-            )
+            raise RuntimeError(f"sandbox setup timed out after {self.setup_timeout}s "
+                               "(image pull or docker daemon unresponsive?)")
         if p.returncode != 0:
             raise RuntimeError(f"sandbox setup failed: {p.stderr.strip() or p.stdout.strip()}")
         return p.stdout

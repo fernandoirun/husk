@@ -58,8 +58,9 @@ def test_step_limit_triggers_graceful_finish():
     assert answer == "best effort answer"
 
 
-def test_tool_call_without_id_does_not_crash():
-    # Some OpenAI-compatible servers omit the tool_call 'id'. Must not raise.
+def test_tool_call_without_id_gets_synthesized_id():
+    # Some OpenAI-compatible servers omit the tool_call 'id'. We synthesize one
+    # and echo it back consistently so multi-call turns stay valid.
     provider = FakeProvider([
         {"role": "assistant", "tool_calls": [
             {"type": "function", "function": {"name": "echo", "arguments": '{"text": "hi"}'}}]},
@@ -68,7 +69,64 @@ def test_tool_call_without_id_does_not_crash():
     answer = Agent(provider, [echo_tool()], system="s").run("x")
     assert answer == "done"
     tool_msgs = [m for m in provider.calls[1] if m.get("role") == "tool"]
-    assert tool_msgs[0]["tool_call_id"] == ""  # falls back, no crash
+    assert tool_msgs[0]["tool_call_id"] == "call_0_0"  # synthesized, non-empty
+
+
+def test_arguments_as_dict_or_non_object_never_crash():
+    def one(bad_args):
+        return FakeProvider([
+            {"role": "assistant", "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "echo", "arguments": bad_args}}]},
+            {"role": "assistant", "content": "ok"},
+        ])
+    # arguments already a dict (not a JSON string)
+    p = one({"text": "hi"})
+    assert Agent(p, [echo_tool()], system="s").run("x") == "ok"
+    assert [m for m in p.calls[1] if m.get("role") == "tool"][0]["content"] == "echoed:hi"
+    # arguments that parse to a non-object
+    for bad in ("null", "[1]", '"x"'):
+        p = one(bad)
+        Agent(p, [echo_tool()], system="s").run("x")
+        assert "JSON object" in [m for m in p.calls[1] if m.get("role") == "tool"][0]["content"]
+
+
+def test_non_string_tool_return_is_coerced():
+    dict_tool = Tool("d", "", {"type": "object", "properties": {}}, lambda: {"a": 1})
+    none_tool = Tool("n", "", {"type": "object", "properties": {}}, lambda: None)
+    for t, expect in ((dict_tool, '"a"'), (none_tool, "null")):
+        p = FakeProvider([
+            {"role": "assistant", "tool_calls": [{"id": "c1", "type": "function",
+                                                  "function": {"name": t.name, "arguments": "{}"}}]},
+            {"role": "assistant", "content": "ok"},
+        ])
+        Agent(p, [t], system="s").run("x")
+        assert expect in [m for m in p.calls[1] if m.get("role") == "tool"][0]["content"]
+
+
+def test_huge_tool_output_is_clipped():
+    big = Tool("big", "", {"type": "object", "properties": {}}, lambda: "x" * 100_000)
+    p = FakeProvider([
+        {"role": "assistant", "tool_calls": [{"id": "c1", "type": "function",
+                                              "function": {"name": "big", "arguments": "{}"}}]},
+        {"role": "assistant", "content": "ok"},
+    ])
+    Agent(p, [big], system="s", safety=Safety(max_output=1000)).run("x")
+    out = [m for m in p.calls[1] if m.get("role") == "tool"][0]["content"]
+    assert len(out) < 2000 and "truncated" in out
+
+
+def test_duplicate_tool_name_raises():
+    import pytest
+    with pytest.raises(ValueError, match="duplicate tool name"):
+        Agent(FakeProvider([]), [echo_tool(), echo_tool()], system="s")
+
+
+def test_invalid_tool_name_raises():
+    import pytest
+    with pytest.raises(ValueError, match="invalid tool name"):
+        Tool("read file", "", {"type": "object", "properties": {}}, lambda: "")
+    with pytest.raises(ValueError):
+        Tool("a" * 65, "", {"type": "object", "properties": {}}, lambda: "")
 
 
 def test_tool_call_without_name_is_reported():
