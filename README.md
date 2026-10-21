@@ -11,7 +11,7 @@ a neutral foundation: domain-specific capabilities are added as plugins without
 touching the core.
 
 ```
-core SLOC: 600 / 800      runtime deps: 1 (httpx)      python: 3.11+
+core SLOC: 751 / 800      runtime deps: 1 (httpx)      python: 3.11+
 ```
 
 ## Why
@@ -53,6 +53,8 @@ Configure a provider (any OpenAI-compatible endpoint):
 export HUSK_BASE_URL="https://api.openai.com/v1"   # or DeepSeek, Ollama, …
 export HUSK_API_KEY="sk-..."                         # blank for local servers
 export HUSK_MODEL="gpt-4o-mini"
+# optional: HUSK_TIMEOUT=120  HUSK_MAX_RETRIES=2  HUSK_PARAMS='{"temperature":0,"seed":7}'
+# Ollama: set HUSK_CONTEXT_WINDOW to the model's num_ctx (it truncates silently otherwise)
 ```
 
 Run an agent on a task:
@@ -60,6 +62,10 @@ Run an agent on a task:
 ```bash
 husk "create a file hello.txt with 'hi', then show its contents" --log run.jsonl
 ```
+
+Without Docker, `husk` refuses to run on the bare host unless you opt in with
+`--no-docker` (accept host execution) or `--approve` (review each risky call).
+`--require-isolation` refuses entirely unless the Docker sandbox is available.
 
 ### See it work with no API key
 
@@ -124,25 +130,43 @@ tooling) is just a package that ships more `Tool`s and hands them to the
 
 ## Safety model
 
-| Tier | Isolation                                              | When            |
-|------|--------------------------------------------------------|-----------------|
-| 1    | Ephemeral Docker container, no network, CPU/mem/PID caps | default (Docker present) |
-| 0    | Host subprocess in a temp dir — **no isolation**, warned | fallback        |
+| Tier | Isolation                                                   | When                     |
+|------|-------------------------------------------------------------|--------------------------|
+| 1    | Ephemeral Docker container: no network, non-root, caps dropped, read-only rootfs, CPU/mem/PID caps | default (Docker present) |
+| 0    | Host subprocess in a temp dir with a **scrubbed environment** (host vars, incl. the API key, are not inherited), bounded output, and a real process-group timeout — **no isolation**, warned | explicit fallback        |
 
-On top of the sandbox: a step cap, a wall-clock timeout, a generic deny list for
-host-destructive commands, an optional allowlist mode, and a human-in-the-loop
-hook (`--approve`) that must confirm risky actions.
+On top of the sandbox:
 
-## Audit logs
+- a step cap and a wall-clock timeout, both with graceful degradation;
+- a command policy with fixed precedence — a **deny** match is a hard block
+  (never auto-approved), an optional per-leaf **allowlist**, and plugin-supplied
+  `rules` so a domain package can own trust for its own tools;
+- a human-in-the-loop hook (`--approve`); unattended runs fail closed on any
+  action that needs review.
 
-Each run writes JSONL (`--log run.jsonl`). One line per event:
+The policy is a cheap tripwire; **the sandbox is the boundary**.
+
+## Measurement & reproducibility
+
+`Agent.run_result(task)` returns a `RunResult` — the final `answer`, the
+termination `reason`, token `usage`, wall `elapsed_s`, tool `counts`, and any
+structured `records` — so a benchmark harness can score coverage, cost and time
+from one object. `Agent.run(task)` still returns just the answer string.
+
+Every run writes one self-describing JSONL trace (`--log run.jsonl`): each event
+carries a `run_id`; `run_start` includes a manifest with a `config_sha` (groups
+sweeps by configuration, with no secrets) and the versions; `run_end` carries
+the full `RunResult`. Pin `temperature`/`seed` via `HUSK_PARAMS` for repeatable
+runs.
 
 ```json
-{"ts": 1760000000.1, "event": "tool_call", "tool": "run", "args": {"command": "ls"}}
-{"ts": 1760000000.4, "event": "tool_result", "tool": "run", "output": "exit_code=0\n..."}
+{"event": "run_start", "run_id": "ab12…", "schema": 2, "config_sha": "…", "config": {…}}
+{"event": "tool_call", "run_id": "ab12…", "tool": "run", "args": {"command": "ls"}}
+{"event": "run_end", "run_id": "ab12…", "reason": "final", "usage": {…}, "counts": {…}}
 ```
 
-Greppable, diffable, replayable.
+The CLI exit code reflects the outcome: `0` final, `3` degraded (step/time
+limit), `4` provider error, `2` refused to run unsandboxed.
 
 ## Development
 

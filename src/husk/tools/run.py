@@ -1,10 +1,9 @@
 """A generic shell tool. Every command runs *inside the sandbox*, never on the
-bare host. Output is truncated so one noisy command cannot blow the context
-window. This is the only tool the core ships with; everything else is a plugin.
+bare host; output is truncated. The only tool the core ships with.
 """
 from __future__ import annotations
 
-from .base import Tool
+from .base import Tool, clip
 
 _PARAMS = {
     "type": "object",
@@ -27,11 +26,7 @@ def make_run_tool(sandbox, *, timeout: float = 60.0, max_output: int = 4000, ris
 
     def run(command: str) -> str:
         code, out = sandbox.exec(command, timeout=timeout)
-        if len(out) > max_output:
-            half = max_output // 2
-            dropped = len(out) - max_output
-            out = f"{out[:half]}\n...[{dropped} chars truncated]...\n{out[-half:]}"
-        return f"exit_code={code}\n{out}"
+        return f"exit_code={code}\n{clip(out, max_output)}"
 
     return Tool(
         "run",

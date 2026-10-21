@@ -41,6 +41,9 @@ def make_logger(path: str | None):
 
 
 def interactive_hitl(prompt: str) -> bool:
+    if not sys.stdin.isatty():  # no human to answer -> fail closed
+        sys.stderr.write("husk: no terminal for approval; denying.\n")
+        return False
     sys.stderr.write(prompt + "  [y/N] ")
     sys.stderr.flush()
     return sys.stdin.readline().strip().lower() in ("y", "yes")
@@ -53,8 +56,9 @@ def main(argv=None) -> int:
     ap.add_argument("--timeout", type=float, default=300.0, help="wall-clock seconds")
     ap.add_argument("--model", default=None, help="override HUSK_MODEL")
     ap.add_argument("--log", default=None, help="JSONL log file (default: stderr)")
-    ap.add_argument("--no-docker", action="store_true", help="force local (unsandboxed) backend")
+    ap.add_argument("--no-docker", action="store_true", help="accept local (unsandboxed) execution")
     ap.add_argument("--approve", action="store_true", help="prompt before risky actions (HITL)")
+    ap.add_argument("--require-isolation", action="store_true", help="refuse to run without the Docker sandbox")
     args = ap.parse_args(argv)
 
     # Make stdout robust: on Windows a redirected stream defaults to the ANSI
@@ -67,29 +71,43 @@ def main(argv=None) -> int:
 
     log = make_logger(args.log)
     provider = OpenAICompatProvider(model=args.model)
+    # hitl=None means unattended: a merely-risky tool (the shell) still runs, but
+    # anything matching an ask-pattern/rule is denied. --approve adds a reviewer.
     safety = Safety(
         max_steps=args.max_steps,
         wall_clock_s=args.timeout,
-        hitl=interactive_hitl if args.approve else (lambda prompt: True),
+        hitl=interactive_hitl if args.approve else None,
     )
     backend = "local" if args.no_docker else "auto"
     try:
-        with Sandbox(backend=backend) as sandbox:
+        sandbox = Sandbox(backend=backend, require_isolation=args.require_isolation)
+    except RuntimeError as e:
+        provider.close()
+        sys.stderr.write(f"husk: {e}\n")
+        return 2
+    # Fail closed: do not silently run on the bare host. Host execution must be
+    # an explicit choice (--no-docker to accept it, or --approve to review calls).
+    if sandbox.backend != "docker" and not args.no_docker and not args.approve:
+        provider.close()
+        sys.stderr.write("husk: Docker unavailable, so commands would run on the host without "
+                         "isolation. Re-run with --no-docker to accept that, or --approve.\n")
+        return 2
+    try:
+        with sandbox as sb:
             # Tell the model the truth about its execution environment so it
             # emits commands valid for the actual shell (Linux sh vs cmd.exe).
             system = SYSTEM + (
-                f"\nCommands you pass to the run tool execute in {sandbox.shell_hint}; "
+                f"\nCommands you pass to the run tool execute in {sb.shell_hint}; "
                 "use syntax and programs valid for that shell."
             )
-            agent = Agent(
-                provider, [make_run_tool(sandbox)],
-                system=system, safety=safety, context=Context(), logger=log,
-            )
-            answer = agent.run(args.task)
+            agent = Agent(provider, [make_run_tool(sb)], system=system, safety=safety,
+                          context=Context(), logger=log, meta={"sandbox": sb.describe()})
+            res = agent.run_result(args.task)
     finally:
         provider.close()
-    print(answer)
-    return 0
+    print(res.answer)
+    # Exit code lets a harness tell apart success, degradation and provider failure.
+    return {"final": 0, "provider_error": 4}.get(res.reason, 3)
 
 
 if __name__ == "__main__":

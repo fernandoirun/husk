@@ -14,6 +14,13 @@ def test_estimate_counts_tool_calls_and_specs():
     assert estimate_tokens(msgs, specs) > estimate_tokens(msgs)
 
 
+def test_estimate_counts_non_content_fields():
+    # Fields other than 'content' (e.g. a provider's reasoning_content) still count.
+    plain = [{"role": "assistant", "content": ""}]
+    rich = [{"role": "assistant", "content": "", "reasoning_content": "z" * 400}]
+    assert estimate_tokens(rich) > estimate_tokens(plain) + 50
+
+
 def _msg(role, content, **extra):
     return {"role": role, "content": content, **extra}
 

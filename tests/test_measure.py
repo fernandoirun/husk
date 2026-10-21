@@ -1,0 +1,72 @@
+"""Measurement backbone: RunResult, run_id-stamped JSONL, config_sha, usage."""
+import json
+from collections import Counter
+
+from husk import Agent, Safety, Tool
+from conftest import FakeProvider, tool_call
+
+
+class MeteredProvider(FakeProvider):
+    """FakeProvider that also reports cumulative usage like the real one."""
+
+    def __init__(self, script):
+        super().__init__(script)
+        self.usage = Counter()
+        self.last_meta = {}
+
+    def chat(self, messages, tools=None):
+        self.usage.update(llm_calls=1, prompt_tokens=10, completion_tokens=4)
+        return super().chat(messages, tools)
+
+
+def echo_tool():
+    return Tool("echo", "echo", {"type": "object", "properties": {"text": {"type": "string"}},
+                                 "required": ["text"]}, lambda text: f"echoed:{text}")
+
+
+def _events():
+    evs = []
+    p = MeteredProvider([
+        {"role": "assistant", "tool_calls": [tool_call("c1", "echo", text="hi")]},
+        {"role": "assistant", "content": "done"},
+    ])
+    res = Agent(p, [echo_tool()], system="s", logger=lambda ev, **kw: evs.append({"event": ev, **kw})).run_result("task")
+    return res, evs
+
+
+def test_run_result_fields():
+    res, _ = _events()
+    assert res.ok and res.reason == "final" and res.answer == "done"
+    assert res.counts["tool_calls"] == 1 and res.counts["ok"] == 1
+    assert res.usage["prompt_tokens"] == 20  # two chat calls * 10
+
+
+def test_jsonl_is_self_describing_and_single_run():
+    res, evs = _events()
+    assert evs[0]["event"] == "run_start" and evs[-1]["event"] == "run_end"
+    assert all(e["run_id"] == res.run_id for e in evs)  # one run_id throughout
+    start = evs[0]
+    assert start["schema"] == 2 and "config_sha" in start and "config" in start
+    assert "api_key" not in json.dumps(start["config"])  # never leak secrets
+
+
+def test_config_sha_stable_across_tasks_changes_with_config():
+    def sha(task, **kw):
+        p = MeteredProvider([{"role": "assistant", "content": "x"}])
+        start = {}
+        Agent(p, [echo_tool()], system="s", logger=lambda ev, **k: start.update(k) if ev == "run_start" else None,
+              **kw).run_result(task)
+        return start["config_sha"]
+    assert sha("task A") == sha("task B")  # task is not part of the config
+    assert sha("t", safety=Safety(max_steps=3)) != sha("t")  # config change moves the hash
+
+
+def test_run_returns_answer_string():
+    p = MeteredProvider([{"role": "assistant", "content": "hello"}])
+    assert Agent(p, [echo_tool()], system="s").run("x") == "hello"
+
+
+def test_provider_without_usage_gives_empty_usage():
+    p = FakeProvider([{"role": "assistant", "content": "ok"}])  # no usage attribute
+    res = Agent(p, [echo_tool()], system="s").run_result("x")
+    assert res.usage == {} and res.ok
