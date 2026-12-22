@@ -18,7 +18,7 @@ DEFAULT_DENY = (
     # (/, ~, a /c/ drive root, C:\ ...), not on an ordinary path.
     r"\brm\s+(?=(?:-[\w-]+\s+)*-[\w-]*f)(?:-[\w-]+\s+)+"
     r"['\"]?(?:/|~|/[A-Za-z]|[A-Za-z]:[\\/]?)['\"]?[\\/*]*\s*(?:$|[;&|])",
-    r"\bfind\s+['\"]?[/~]['\"]?\s[^;&|]*-delete\b",
+    r"\bfind\s+['\"]?[/~]['\"]?\s+-delete\b",  # unfiltered only: `find ~ -name x -delete` is cleanup
     r"\bmkfs\b",
     r"\bdd\s+if=.*\bof=/dev/",
     r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:",                          # fork bomb
