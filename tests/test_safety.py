@@ -45,10 +45,23 @@ def test_risky_tool_flag_requires_hitl():
     assert Safety(hitl=lambda p: False).approve(_t(risky=True), {}) is False
 
 
-def test_unattended_blocks_ask_but_runs_merely_risky():
-    s = Safety(hitl=None)  # unattended
-    assert s.approve(_t(risky=True), {}) is True            # merely risky -> runs
-    assert s.approve(_t(), {"command": "rm -rf /"}) is False  # deny -> blocked
+def test_default_has_no_reviewer_and_fails_closed():
+    # No reviewer configured: whatever needs review is denied, never auto-approved.
+    s = Safety(allow=[r"ls( -\w+)*"])
+    assert s.approve(_t(), {"command": "ls -la"}) is True
+    assert s.approve(_t(), {"command": "ls; rm x"}) is False  # allowlist miss, nobody to ask
+    assert Safety().approve(_t(risky=True), {}) is False      # risky tool, nobody to ask
+    assert Safety().describe()["hitl"] is False
+
+
+def test_auto_approve_risky_is_an_explicit_opt_in():
+    s = Safety(auto_approve_risky=True, allow=[r"ls( -\w+)*"])  # unattended
+    assert s.approve(_t(risky=True), {"command": "ls"}) is True          # merely risky -> runs
+    assert s.approve(_t(risky=True), {"command": "ls; rm x"}) is False   # allowlist miss -> still denied
+    assert s.approve(_t(), {"command": "rm -rf /"}) is False             # deny -> blocked
+    ask = Safety(auto_approve_risky=True, rules=[lambda tool, args: "ask"])
+    assert ask.approve(_t(risky=True), {}) is False                      # a rule's 'ask' -> still denied
+    assert s.describe()["auto_approve_risky"] is True
 
 
 def test_allowlist_requires_every_leaf_to_match():

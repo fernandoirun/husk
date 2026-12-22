@@ -91,10 +91,15 @@ sea cual sea la tarea (`rm -rf /`, `mkfs`, fork bomb, `shutdown`…). Cualquier
 política más específica es un plugin, no núcleo.
 **Por qué:** el núcleo es agnóstico de dominio; meter reglas de un dominio
 concreto rompería esa neutralidad.
-**HITL:** `Safety.hitl` es un `callable(prompt) -> bool`. Por defecto aprueba
-(ejecución no interactiva); la CLI con `--approve` lo sustituye por una
-confirmación real. Las herramientas marcadas `risky=True` pasan siempre por ese
-filtro (la de shell lo está por defecto).
+**HITL:** `Safety.hitl` es un `callable(prompt) -> bool`. Por defecto no hay
+revisor y todo lo que necesita revisión se **deniega** (una herramienta
+`risky`, un comando fuera de la allowlist, una regla que responde `ask`).
+`Safety(auto_approve_risky=True)` es la opción explícita para que una
+herramienta que solo es `risky` se ejecute sin revisor; lo demás sigue
+denegado. La CLI la activa cuando no se pasa `--approve` (su única herramienta
+es el shell) y con `--approve` pone una confirmación real. Las herramientas
+marcadas `risky=True` pasan siempre por ese filtro (la de shell lo está por
+defecto).
 **Límite honesto:** la deny-list **no** es la frontera de seguridad; lo es el
 sandbox. La deny-list es un filtro barato y un disparador de HITL.
 

@@ -141,8 +141,12 @@ On top of the sandbox:
 - a command policy with fixed precedence — a **deny** match is a hard block
   (never auto-approved), an optional per-leaf **allowlist**, and plugin-supplied
   `rules` so a domain package can own trust for its own tools;
-- a human-in-the-loop hook (`--approve`); unattended runs fail closed on any
-  action that needs review.
+- a human-in-the-loop hook (`Safety(hitl=...)`, `--approve` on the CLI). With
+  no reviewer, anything that needs review is denied: a `risky` tool, an
+  allowlist miss, a rule that says `ask`. `Safety(auto_approve_risky=True)` is
+  the explicit opt-in that lets a merely `risky` tool run unreviewed; the other
+  two stay denied. The CLI sets it when `--approve` is absent, because the shell
+  is its only tool.
 
 The policy is a cheap tripwire; **the sandbox is the boundary**.
 
