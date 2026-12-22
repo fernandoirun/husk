@@ -80,10 +80,10 @@ class Safety:
 
     def check(self, tool, args: dict) -> tuple[bool, str]:
         """Authorise a call. Deny is absolute; 'ask' consults hitl. Never raises."""
-        if type(self).approve is not Safety.approve:  # preserve a subclass's override
-            ok = bool(self.approve(tool, args))
-            return ok, "custom" if ok else "policy: custom approve"
         try:
+            if type(self).approve is not Safety.approve:  # preserve a subclass's override
+                ok = bool(self.approve(tool, args))
+                return ok, "custom" if ok else "policy: custom approve"
             verdict, reason = self.decide(tool, args)
             if verdict == "deny":
                 return False, f"policy: {reason}"
@@ -94,7 +94,7 @@ class Safety:
                 return ok, "auto: risky" if ok else f"policy: {reason} (no reviewer)"
             return bool(self.hitl(f"Approve tool {tool.name!r} ({reason})? args={args!r}")), "hitl"
         except Exception as e:
-            return False, f"policy: reviewer raised {type(e).__name__}"
+            return False, f"policy: check raised {type(e).__name__}"
 
     def approve(self, tool, args: dict) -> bool:
         """Backward-compatible boolean decision."""

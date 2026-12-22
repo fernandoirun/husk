@@ -128,7 +128,10 @@ class Agent:
         extra = [] if props is None or tool.parameters.get("additionalProperties") else [k for k in args if k not in props]
         args = {k: v for k, v in args.items() if k not in extra}
 
-        ok, why = self.safety.check(tool, args) if hasattr(self.safety, "check") else (self.safety.approve(tool, args), "approve")
+        try:
+            ok, why = self.safety.check(tool, args) if hasattr(self.safety, "check") else (self.safety.approve(tool, args), "approve")
+        except Exception as e:  # a policy that raises is a denial, never a crash
+            ok, why = False, f"policy: check raised {type(e).__name__}"
         if not ok:
             counts["denied"] += 1
             log("denied", tool=name, args=args, why=why)  # the reason/pattern stays in the log only

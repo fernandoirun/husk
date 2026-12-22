@@ -90,3 +90,11 @@ def test_subclass_approve_override_is_honored():
             return False
     ok, why = Paranoid().check(_t(), {"command": "ls"})
     assert ok is False and "custom" in why
+
+
+def test_subclass_approve_that_raises_is_a_denial():
+    class Broken(Safety):
+        def approve(self, tool, args):
+            raise RuntimeError("policy backend down")
+    ok, why = Broken().check(_t(), {"command": "ls"})
+    assert ok is False and "RuntimeError" in why
