@@ -10,10 +10,15 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 # Host-destructive patterns, matched against the joined argument leaves. The rm
-# alternatives also cover POSIX, ~, and Windows/Git-Bash drive-root forms.
+# alternatives also cover POSIX, ~, and Windows/Git-Bash drive-root forms. This
+# list catches the obvious spellings only: any rephrasing gets past it, so it is
+# a tripwire, NOT a security boundary.
 DEFAULT_DENY = (
-    # rm -rf of a host ROOT (/, ~, a /c/ drive root, C:\ ...), not an ordinary path.
-    r"\brm\s+-[\w-]*f[\w-]*\s+['\"]?(?:/|~|/[A-Za-z]|[A-Za-z]:[\\/]?)['\"]?[\\/*]*\s*(?:$|[;&|])",
+    # rm with a force flag (flags in one token or several) on a host ROOT
+    # (/, ~, a /c/ drive root, C:\ ...), not on an ordinary path.
+    r"\brm\s+(?=(?:-[\w-]+\s+)*-[\w-]*f)(?:-[\w-]+\s+)+"
+    r"['\"]?(?:/|~|/[A-Za-z]|[A-Za-z]:[\\/]?)['\"]?[\\/*]*\s*(?:$|[;&|])",
+    r"\bfind\s+['\"]?[/~]['\"]?\s[^;&|]*-delete\b",
     r"\bmkfs\b",
     r"\bdd\s+if=.*\bof=/dev/",
     r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:",                          # fork bomb
