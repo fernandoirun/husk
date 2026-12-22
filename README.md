@@ -14,6 +14,10 @@ touching the core.
 core SLOC: 772 / 800      runtime deps: 1 (httpx)      python: 3.11+
 ```
 
+![The offline demo: the agent writes a script, runs it and reports the result, with every step in the audit trail](assets/demo.png)
+
+<sub>`examples/file_ops_demo.py`, offline with a scripted model. Selected lines of the real output.</sub>
+
 ## Why
 
 Most agent frameworks are tens of thousands of lines of scaffolding wrapped
