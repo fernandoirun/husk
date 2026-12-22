@@ -1,8 +1,8 @@
 """Ephemeral, isolated execution sandbox. See DECISIONS.md #7.
 
 Tier 1 (Docker): a throwaway container -- no network, non-root, caps dropped,
-read-only rootfs with writable tmpfs, CPU/memory/PID limited, auto-removed. The
-real isolation boundary.
+read-only rootfs with writable tmpfs, CPU/memory/PID limited, auto-removed, and
+the same bounded output capture as tier 0. The real isolation boundary.
 
 Tier 0 (local fallback): a subprocess in a temp workdir with a SCRUBBED
 environment (host vars are not inherited, so secrets like the API key never
@@ -180,15 +180,15 @@ class Sandbox:
             raise RuntimeError("Sandbox not started: use `with Sandbox() as sb: sb.exec(...)`")
         if self._cid:
             argv = ["docker", "exec", self._cid, "timeout", "-s", "KILL", str(timeout), "sh", "-c", command]
-            try:
-                p = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8",
-                                   errors="replace", timeout=timeout + 5)
-            except subprocess.TimeoutExpired:
-                return 124, f"[timeout after {timeout}s]"
-            out = (p.stdout or "") + (p.stderr or "")
-            if p.returncode == 137:  # 128+SIGKILL: timeout, or out-of-memory
+            # Same bounded capture as the local tier; the client gets 5 s of grace
+            # over the in-container timeout before it is killed too.
+            code, raw = _bounded_run(argv, None, None, timeout + 5, self.max_capture)
+            out = raw.decode("utf-8", "replace")
+            if code is None:
+                return 124, out + f"\n[timeout after {timeout}s]"
+            if code == 137:  # 128+SIGKILL: timeout, or out-of-memory
                 return 124, out + f"\n[killed (timeout {timeout}s or memory limit {self.memory})]"
-            return p.returncode, out
+            return code, out
 
         # local fallback: scrubbed env, bounded output, real process-group kill
         ext, nl = ("sh", "\n") if self._posix else ("cmd", "\r\n")
