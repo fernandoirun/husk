@@ -98,3 +98,13 @@ def test_subclass_approve_that_raises_is_a_denial():
             raise RuntimeError("policy backend down")
     ok, why = Broken().check(_t(), {"command": "ls"})
     assert ok is False and "RuntimeError" in why
+
+
+def test_obvious_root_wipe_variants_are_denied():
+    s = Safety(hitl=lambda prompt: True)
+    for cmd in ("rm -r -f /", "rm -f -r ~", "rm --recursive --force /", "rm -rf --no-preserve-root /",
+                "find / -delete", "find ~ -type f -delete"):
+        assert s.decide(_t(), {"command": cmd})[0] == "deny", cmd
+    for cmd in ("rm -r -f /tmp/x", "rm -f -r build", "find /tmp -delete", "find . -name '*.pyc' -delete",
+                "find / -name core"):
+        assert s.decide(_t(), {"command": cmd})[0] != "deny", cmd

@@ -152,7 +152,10 @@ On top of the sandbox:
   two stay denied. The CLI sets it when `--approve` is absent, because the shell
   is its only tool.
 
-The policy is a cheap tripwire; **the sandbox is the boundary**.
+The command policy is **not a security boundary**. Its deny-list matches a
+few obvious host-destructive spellings (`rm -rf /`, `find / -delete`, `mkfs`…)
+and any rephrasing gets past it. The Docker sandbox is the boundary; in local
+mode (tier 0) there is none.
 
 ## Measurement & reproducibility
 
