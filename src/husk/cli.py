@@ -53,7 +53,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="husk", description="Run a minimal tool-using agent.")
     ap.add_argument("task", help="what the agent should do")
     ap.add_argument("--max-steps", type=int, default=12, help="loop iteration cap")
-    ap.add_argument("--timeout", type=float, default=300.0, help="wall-clock seconds")
+    ap.add_argument("--timeout", type=float, default=300.0, help="wall-clock cap in seconds, checked between turns")
     ap.add_argument("--model", default=None, help="override HUSK_MODEL")
     ap.add_argument("--log", default=None, help="JSONL log file (default: stderr)")
     ap.add_argument("--no-docker", action="store_true", help="accept local (unsandboxed) execution")

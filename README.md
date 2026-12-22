@@ -138,7 +138,10 @@ tooling) is just a package that ships more `Tool`s and hands them to the
 
 On top of the sandbox:
 
-- a step cap and a wall-clock timeout, both with graceful degradation;
+- a step cap and a wall-clock cap, both with graceful degradation. The
+  wall-clock cap is checked between turns, not enforced mid-call: a run can
+  overshoot it by one model request plus that turn's tool calls (the shell tool
+  has its own per-command timeout, 60 s by default);
 - a command policy with fixed precedence — a **deny** match is a hard block
   (never auto-approved), an optional per-leaf **allowlist**, and plugin-supplied
   `rules` so a domain package can own trust for its own tools;
