@@ -28,8 +28,9 @@ rails that make it safe and auditable, and makes everything else optional:
 3. **Safe by design.** Every side-effecting command runs inside an ephemeral,
    isolated sandbox (Docker; graceful local fallback). Iteration cap, wall-clock
    timeout, a generic command policy, and a human-in-the-loop approval hook.
-4. **Auditable.** Every run emits a reproducible JSONL trail: model turns, tool
-   calls, results, denials, degradations — one JSON object per line.
+4. **Auditable.** Every run writes a JSONL trail with an event for every model
+   call (turns, context compaction, the degraded last answer) and every tool
+   call (results, invalid calls, denials) — one JSON object per line.
 5. **Multi-provider.** One OpenAI-compatible client reaches OpenAI, DeepSeek,
    Together, Groq, vLLM, Ollama… — configured by three environment variables.
 6. **Open source.** MIT.

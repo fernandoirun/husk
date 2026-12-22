@@ -126,8 +126,11 @@ intermedio conserva lo útil y reduce el coste.
 ## 10. Logging en JSONL, una línea por evento (`cli.py`)
 
 **Decisión:** cada evento (`run_start`, `assistant`, `tool_call`,
-`tool_result`, `denied`, `provider_error`, `degrade`, `run_end`) es un objeto
-JSON en su propia línea.
+`tool_result`, `denied`, `provider_error`, `compact`, `degrade`,
+`degrade_answer`, `run_end`) es un objeto JSON en su propia línea. Toda llamada
+al modelo deja evento (también el resumen de la compactación y la respuesta
+degradada, con su error si falla) y toda llamada a herramienta también (las de
+argumentos inválidos salen como `tool_result` con `kind="invalid"`).
 **Por qué:** auditable y reproducible. JSONL se filtra con `grep`, se compara
 con `diff` y se procesa en streaming. Por defecto va a stderr y `--log fichero`
 lo manda a disco; el log nunca se mezcla con la respuesta final (stdout).

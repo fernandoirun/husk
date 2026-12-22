@@ -1,8 +1,8 @@
 """husk command-line entry point.
 
 Runs one agent on one task and writes a JSONL audit trail of every event:
-model turns, tool calls, tool results, denials, degradations. One JSON object
-per line -> trivially greppable, diffable, and replayable.
+model turns, tool calls, tool results, denials, compactions, degradations. One
+JSON object per line -> trivially greppable and diffable.
 
     husk "create a file hello.txt containing 'hi' and show it" --log run.jsonl
 """

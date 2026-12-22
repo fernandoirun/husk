@@ -81,7 +81,7 @@ class Agent:
             if time.monotonic() - start > self.safety.wall_clock_s:
                 return end(self._finish(messages, "timeout", log), "timeout", step)
             specs = self._tool_specs()
-            messages = self.context.fit(messages, self.provider, specs)
+            messages = self.context.fit(messages, self.provider, specs, log=log)
             try:
                 msg = self.provider.chat(messages, tools=specs)
             except Exception as e:
@@ -116,12 +116,13 @@ class Agent:
         raw = fn.get("arguments")
         try:
             args = raw if isinstance(raw, dict) else json.loads(raw or "{}")
+            bad = None if isinstance(args, dict) else "arguments must be a JSON object"
         except (TypeError, ValueError) as e:
+            bad = f"arguments were not valid JSON: {e}"
+        if bad:
             counts["invalid"] += 1
-            return f"error: arguments were not valid JSON: {e}"
-        if not isinstance(args, dict):
-            counts["invalid"] += 1
-            return "error: arguments must be a JSON object"
+            log("tool_result", tool=name, kind="invalid", output=bad)
+            return f"error: {bad}"
 
         # Drop kwargs the schema does not declare (a model sometimes invents some).
         props = tool.parameters.get("properties")
@@ -166,4 +167,5 @@ class Agent:
                          if m.get("role") == "assistant" and m.get("content")), f"[stopped: {reason}]")
         prompt = (f"[husk] Budget exhausted ({reason}). Do not call tools. Give your best "
                   "final answer now from what you already know.")
-        return ask(self.provider, self.context.fit(messages, self.provider, []), prompt, fallback)
+        return ask(self.provider, self.context.fit(messages, self.provider, [], log=log), prompt, fallback,
+                   log=log, event="degrade_answer")
