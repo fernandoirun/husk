@@ -11,7 +11,7 @@ a neutral foundation: domain-specific capabilities are added as plugins without
 touching the core.
 
 ```
-core SLOC: 770 / 800      runtime deps: 1 (httpx)      python: 3.11+
+core SLOC: 772 / 800      runtime deps: 1 (httpx)      python: 3.11+
 ```
 
 ## Why
@@ -161,6 +161,9 @@ On top of the sandbox:
   the explicit opt-in that lets a merely `risky` tool run unreviewed; the other
   two stay denied. The CLI sets it when `--approve` is absent, because the shell
   is its only tool.
+
+Upgrading from 0.2: `Safety()` used to approve whatever needed review; since
+0.3.0 it denies it. See [CHANGELOG.md](CHANGELOG.md).
 
 The command policy is **not a security boundary**. Its deny-list matches a
 few obvious host-destructive spellings (`rm -rf /`, `find / -delete`, `mkfs`…)

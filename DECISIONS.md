@@ -26,7 +26,7 @@ instalarlo (`pip install -e .`), igual que hará un usuario real.
 ## 3. Presupuesto de minimalismo como test de CI
 
 **Decisión:** `tests/test_loc_budget.py` falla si el núcleo supera **800 SLOC**
-o **3 dependencias** de runtime. Estado actual: **770 SLOC, 1 dependencia**
+o **3 dependencias** de runtime. Estado actual: **772 SLOC, 1 dependencia**
 (httpx).
 **Por qué:** el minimalismo es la tesis del proyecto. Una intención escrita en
 el README se erosiona; un test que rompe el build es un **invariante
@@ -245,7 +245,9 @@ aditiva (solo crece). Versión 0.2.0.
 ## 14. Revisión de coherencia entre README y código
 
 Una auditoría comparó lo que afirma el README con lo que hace el código. Lo
-que cambió en el núcleo (751 → 770 SLOC, misma dependencia):
+que cambió en el núcleo (751 → 772 SLOC, misma dependencia). Como el valor por
+defecto de `Safety` cambia de comportamiento, la versión pasa a **0.3.0**
+(`CHANGELOG.md`):
 
 - **Seguridad:** sin revisor, lo que necesita revisión se deniega (ver #8);
   una política que lanza una excepción cuenta como denegación y queda en el
