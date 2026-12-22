@@ -137,8 +137,10 @@ class Agent:
         if not ok:
             counts["denied"] += 1
             log("denied", tool=name, args=args, why=why)  # the reason/pattern stays in the log only
-            by = "the human reviewer" if why == "hitl" else \
-                "the safety policy (host-destructive or disallowed action); do not retry variants of it"
+            by = ("the human reviewer" if why == "hitl" else
+                  "the safety policy: it needs review and no reviewer is configured for this run; "
+                  "do not retry it" if why.endswith("(no reviewer)") else
+                  "the safety policy (host-destructive or disallowed action); do not retry variants of it")
             return f"error: action denied by {by}"
 
         log("tool_call", tool=name, args=args)
