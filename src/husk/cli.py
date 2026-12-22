@@ -71,12 +71,14 @@ def main(argv=None) -> int:
 
     log = make_logger(args.log)
     provider = OpenAICompatProvider(model=args.model)
-    # hitl=None means unattended: a merely-risky tool (the shell) still runs, but
-    # anything matching an ask-pattern/rule is denied. --approve adds a reviewer.
+    # --approve puts a reviewer in front of every shell call. Without it the CLI
+    # opts in to running its one tool (the shell) unreviewed; a deny match is
+    # still a hard block. The library default is stricter: see Safety.
     safety = Safety(
         max_steps=args.max_steps,
         wall_clock_s=args.timeout,
         hitl=interactive_hitl if args.approve else None,
+        auto_approve_risky=not args.approve,
     )
     backend = "local" if args.no_docker else "auto"
     try:
