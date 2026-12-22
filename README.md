@@ -50,7 +50,7 @@ pip install -e ".[dev]"
 ```
 
 Requires Python 3.11+. For real sandbox isolation, install Docker; without it,
-`husk` runs in a clearly-warned local fallback mode.
+`husk` only runs in a clearly-warned local fallback mode that you opt into.
 
 ## Quickstart
 
@@ -180,7 +180,7 @@ from one object. `Agent.run(task)` still returns just the answer string.
 Every run writes one self-describing JSONL trace (`--log run.jsonl`): each event
 carries a `run_id`; `run_start` includes a manifest with a `config_sha` (groups
 sweeps by configuration, with no secrets) and the versions; `run_end` carries
-the full `RunResult`. Pin `temperature`/`seed` via `HUSK_PARAMS` to make runs
+the `RunResult` (everything but the message list). Pin `temperature`/`seed` via `HUSK_PARAMS` to make runs
 as repeatable as the provider allows.
 
 ```json
