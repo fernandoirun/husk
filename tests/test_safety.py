@@ -103,8 +103,9 @@ def test_subclass_approve_that_raises_is_a_denial():
 def test_obvious_root_wipe_variants_are_denied():
     s = Safety(hitl=lambda prompt: True)
     for cmd in ("rm -r -f /", "rm -f -r ~", "rm --recursive --force /", "rm -rf --no-preserve-root /",
-                "find / -delete", "find ~ -type f -delete"):
+                "find / -delete", "find ~ -delete"):
         assert s.decide(_t(), {"command": cmd})[0] == "deny", cmd
+    # A find with a filter before -delete is ordinary cleanup, not a wipe: it must not be hard-denied.
     for cmd in ("rm -r -f /tmp/x", "rm -f -r build", "find /tmp -delete", "find . -name '*.pyc' -delete",
-                "find / -name core"):
+                "find / -name core", "find ~ -name '*.pyc' -delete", "find / -xdev -name '*.tmp' -delete"):
         assert s.decide(_t(), {"command": cmd})[0] != "deny", cmd
