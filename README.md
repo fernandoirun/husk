@@ -27,7 +27,8 @@ rails that make it safe and auditable, and makes everything else optional:
    no base classes, no core changes.
 3. **Safe by default.** The built-in `run` tool executes shell commands in an
    ephemeral Docker container. Without Docker it can fall back to a host
-   subprocess, which is not isolated and has to be opted into. Tools you add
+   subprocess, which is not isolated: the CLI makes you opt in, and library
+   code refuses it with `Sandbox(require_isolation=True)`. Tools you add
    are plain Python callables and run in the host process. Around all of them:
    an iteration cap, a wall-clock cap, a generic command policy, and a
    human-in-the-loop approval hook.
@@ -50,7 +51,9 @@ pip install -e ".[dev]"
 ```
 
 Requires Python 3.11+. For real sandbox isolation, install Docker; without it,
-`husk` only runs in a clearly-warned local fallback mode that you opt into.
+the `husk` CLI only runs in a local fallback mode that you opt into. As a
+library, `Sandbox()` falls back with a warning unless you pass
+`require_isolation=True`.
 
 ## Quickstart
 
