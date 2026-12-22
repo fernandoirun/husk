@@ -10,10 +10,15 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 # Host-destructive patterns, matched against the joined argument leaves. The rm
-# alternatives also cover POSIX, ~, and Windows/Git-Bash drive-root forms.
+# alternatives also cover POSIX, ~, and Windows/Git-Bash drive-root forms. This
+# list catches the obvious spellings only: any rephrasing gets past it, so it is
+# a tripwire, NOT a security boundary.
 DEFAULT_DENY = (
-    # rm -rf of a host ROOT (/, ~, a /c/ drive root, C:\ ...), not an ordinary path.
-    r"\brm\s+-[\w-]*f[\w-]*\s+['\"]?(?:/|~|/[A-Za-z]|[A-Za-z]:[\\/]?)['\"]?[\\/*]*\s*(?:$|[;&|])",
+    # rm with a force flag (flags in one token or several) on a host ROOT
+    # (/, ~, a /c/ drive root, C:\ ...), not on an ordinary path.
+    r"\brm\s+(?=(?:-[\w-]+\s+)*-[\w-]*f)(?:-[\w-]+\s+)+"
+    r"['\"]?(?:/|~|/[A-Za-z]|[A-Za-z]:[\\/]?)['\"]?[\\/*]*\s*(?:$|[;&|])",
+    r"\bfind\s+['\"]?[/~]['\"]?\s+-delete\b",  # unfiltered only: `find ~ -name x -delete` is cleanup
     r"\bmkfs\b",
     r"\bdd\s+if=.*\bof=/dev/",
     r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:",                          # fork bomb
@@ -21,10 +26,6 @@ DEFAULT_DENY = (
     r"(?i)\bformat(?:\.com)?\s+[a-z]:",
 )
 RISKY = "risky tool"
-
-
-def _always_yes(prompt: str) -> bool:
-    return True
 
 
 def _leaves(v):
@@ -46,14 +47,18 @@ class Safety:
     deny: patterns that HARD-block a call. allow: if set, every argument leaf
     must fullmatch one (a restriction; a miss forces review). rules: callables
     (tool, args)->'deny'|'ask'|'allow'|None for plugins to own trust for their
-    own tools. hitl: callable(prompt)->bool reviewer, or None for unattended.
+    own tools. hitl: callable(prompt)->bool reviewer. With none (the default)
+    anything that needs review is denied; auto_approve_risky is the explicit
+    opt-in that lets a merely `risky` tool run unreviewed (an allowlist miss or
+    a rule's 'ask' is still denied).
     """
 
     max_steps: int = 12
     wall_clock_s: float = 300.0
     deny: tuple = DEFAULT_DENY
     allow: tuple = ()
-    hitl: Callable[[str], bool] | None = _always_yes
+    hitl: Callable[[str], bool] | None = None
+    auto_approve_risky: bool = False
     max_output: int = 16000
     rules: list = field(default_factory=list)
 
@@ -80,20 +85,21 @@ class Safety:
 
     def check(self, tool, args: dict) -> tuple[bool, str]:
         """Authorise a call. Deny is absolute; 'ask' consults hitl. Never raises."""
-        if type(self).approve is not Safety.approve:  # preserve a subclass's override
-            ok = bool(self.approve(tool, args))
-            return ok, "custom" if ok else "policy: custom approve"
         try:
+            if type(self).approve is not Safety.approve:  # preserve a subclass's override
+                ok = bool(self.approve(tool, args))
+                return ok, "custom" if ok else "policy: custom approve"
             verdict, reason = self.decide(tool, args)
             if verdict == "deny":
                 return False, f"policy: {reason}"
             if verdict == "allow":
                 return True, "safe"
-            if self.hitl is None:  # unattended: only a merely-risky tool may run
-                return (reason == RISKY), ("auto: risky" if reason == RISKY else f"policy: {reason} (no reviewer)")
+            if self.hitl is None:  # no reviewer: fail closed, bar the explicit opt-in
+                ok = self.auto_approve_risky and reason == RISKY
+                return ok, "auto: risky" if ok else f"policy: {reason} (no reviewer)"
             return bool(self.hitl(f"Approve tool {tool.name!r} ({reason})? args={args!r}")), "hitl"
         except Exception as e:
-            return False, f"policy: reviewer raised {type(e).__name__}"
+            return False, f"policy: check raised {type(e).__name__}"
 
     def approve(self, tool, args: dict) -> bool:
         """Backward-compatible boolean decision."""
@@ -103,4 +109,4 @@ class Safety:
         return {"max_steps": self.max_steps, "wall_clock_s": self.wall_clock_s,
                 "max_output": self.max_output, "deny": list(self.deny), "allow": list(self.allow),
                 "rules": [getattr(r, "__name__", "rule") for r in self.rules],
-                "hitl": self.hitl is not None and self.hitl is not _always_yes}
+                "hitl": self.hitl is not None, "auto_approve_risky": self.auto_approve_risky}

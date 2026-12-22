@@ -76,30 +76,31 @@ class Agent:
                 usage=res.usage, counts=res.counts, records=records, score=res.score)
             return res
 
-        step = 0
+        done = 0  # model turns completed; reported as RunResult.steps
         for step in range(self.safety.max_steps):
             if time.monotonic() - start > self.safety.wall_clock_s:
-                return end(self._finish(messages, "timeout", log), "timeout", step)
+                return end(self._finish(messages, "timeout", log), "timeout", done)
             specs = self._tool_specs()
-            messages = self.context.fit(messages, self.provider, specs)
+            messages = self.context.fit(messages, self.provider, specs, log=log)
             try:
                 msg = self.provider.chat(messages, tools=specs)
             except Exception as e:
                 log("provider_error", step=step, error=f"{type(e).__name__}: {e}")
-                return end(self._finish(messages, "provider_error", log), "provider_error", step)
+                return end(self._finish(messages, "provider_error", log), "provider_error", done)
             messages.append(msg)
+            done = step + 1
             calls = msg.get("tool_calls") or []
             log("assistant", step=step, content=msg.get("content"),
                 tool_calls=[(c.get("function") or {}).get("name") for c in calls],
                 message=msg, meta=getattr(self.provider, "last_meta", None))
             if not calls:
-                return end(msg.get("content") or "", "final", step)
+                return end(msg.get("content") or "", "final", done)
             for i, call in enumerate(calls):
                 if not call.get("id"):  # some OpenAI-compatible servers omit ids
                     call["id"] = f"call_{step}_{i}"
                 result = self._dispatch(call, log, counts, records)
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
-        return end(self._finish(messages, "step_limit", log), "step_limit", step)
+        return end(self._finish(messages, "step_limit", log), "step_limit", done)
 
     def _dispatch(self, call: dict, log, counts: Counter, records: list) -> str:
         """Validate, authorise and execute one tool call. Never raises."""
@@ -116,24 +117,30 @@ class Agent:
         raw = fn.get("arguments")
         try:
             args = raw if isinstance(raw, dict) else json.loads(raw or "{}")
+            bad = None if isinstance(args, dict) else "arguments must be a JSON object"
         except (TypeError, ValueError) as e:
+            bad = f"arguments were not valid JSON: {e}"
+        if bad:
             counts["invalid"] += 1
-            return f"error: arguments were not valid JSON: {e}"
-        if not isinstance(args, dict):
-            counts["invalid"] += 1
-            return "error: arguments must be a JSON object"
+            log("tool_result", tool=name, kind="invalid", output=bad)
+            return f"error: {bad}"
 
         # Drop kwargs the schema does not declare (a model sometimes invents some).
         props = tool.parameters.get("properties")
         extra = [] if props is None or tool.parameters.get("additionalProperties") else [k for k in args if k not in props]
         args = {k: v for k, v in args.items() if k not in extra}
 
-        ok, why = self.safety.check(tool, args) if hasattr(self.safety, "check") else (self.safety.approve(tool, args), "approve")
+        try:
+            ok, why = self.safety.check(tool, args) if hasattr(self.safety, "check") else (self.safety.approve(tool, args), "approve")
+        except Exception as e:  # a policy that raises is a denial, never a crash
+            ok, why = False, f"policy: check raised {type(e).__name__}"
         if not ok:
             counts["denied"] += 1
             log("denied", tool=name, args=args, why=why)  # the reason/pattern stays in the log only
-            by = "the human reviewer" if why == "hitl" else \
-                "the safety policy (host-destructive or disallowed action); do not retry variants of it"
+            by = ("the human reviewer" if why == "hitl" else
+                  "the safety policy: it needs review and no reviewer is configured for this run; "
+                  "do not retry it" if why.endswith("(no reviewer)") else
+                  "the safety policy (host-destructive or disallowed action); do not retry variants of it")
             return f"error: action denied by {by}"
 
         log("tool_call", tool=name, args=args)
@@ -163,4 +170,5 @@ class Agent:
                          if m.get("role") == "assistant" and m.get("content")), f"[stopped: {reason}]")
         prompt = (f"[husk] Budget exhausted ({reason}). Do not call tools. Give your best "
                   "final answer now from what you already know.")
-        return ask(self.provider, self.context.fit(messages, self.provider, []), prompt, fallback)
+        return ask(self.provider, self.context.fit(messages, self.provider, [], log=log), prompt, fallback,
+                   log=log, event="degrade_answer")

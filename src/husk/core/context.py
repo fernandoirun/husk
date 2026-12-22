@@ -16,6 +16,7 @@ class RunResult:
     ``Agent.run`` returns; ``reason`` is the termination cause.
 
     reason: final | step_limit | timeout | provider_error
+    steps: model turns completed (the degraded last answer is not a turn)
     usage: provider-reported token/time deltas (empty if unreported)
     counts: tool_calls, ok, error, invalid, denied
     records: structured (dict/list) tool results, kept verbatim
@@ -42,13 +43,19 @@ def estimate_tokens(messages: list, tools: list | None = None) -> int:
     return len(json.dumps([messages, tools or []], default=str)) // 4
 
 
-def ask(provider, messages: list, prompt: str, fallback: str, tools: list | None = None) -> str:
-    """Run one extra model turn for `prompt`; return its text or `fallback`. Never raises."""
+def ask(provider, messages: list, prompt: str, fallback: str, tools: list | None = None,
+        log=None, event: str = "aux_call") -> str:
+    """Run one extra model turn for `prompt`; return its text or `fallback`. Never
+    raises; the call (text used, error if any) is recorded as `event` through `log`."""
+    text, err = fallback, None
     try:
         msg = provider.chat(messages + [{"role": "user", "content": prompt}], tools=tools or [])
-        return msg.get("content") or fallback
-    except Exception:
-        return fallback
+        text = msg.get("content") or fallback
+    except Exception as e:
+        err = f"{type(e).__name__}: {e}"
+    if log:
+        log(event, content=text, error=err)
+    return text
 
 
 class Context:
@@ -62,7 +69,7 @@ class Context:
         self.keep_last = keep_last
         self.threshold = threshold
 
-    def fit(self, messages: list, provider, tools: list | None = None) -> list:
+    def fit(self, messages: list, provider, tools: list | None = None, log=None) -> list:
         window = getattr(provider, "context_window", 128000)
         if estimate_tokens(messages, tools) < self.threshold * window:
             return messages
@@ -79,7 +86,7 @@ class Context:
             provider, system + head + middle,
             "Summarise the work so far in 200 words or fewer: the goal, what was tried, key "
             "results and facts, and open threads. Facts only, no preamble.",
-            "(summary unavailable; older steps were omitted)",
+            "(summary unavailable; older steps were omitted)", log=log, event="compact",
         )
         # Role 'user', not a second 'system': a non-leading system message is
         # dropped or rejected by some providers.

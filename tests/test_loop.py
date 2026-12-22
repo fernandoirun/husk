@@ -163,3 +163,38 @@ def test_safety_denies_risky_tool_without_approval():
     agent.run("x")
     tool_msgs = [m for m in provider.calls[1] if m.get("role") == "tool"]
     assert "denied" in tool_msgs[0]["content"]
+
+
+def test_policy_that_raises_is_denied_and_recorded():
+    class Broken(Safety):
+        def check(self, tool, args):
+            raise RuntimeError("policy backend down")
+
+    class BrokenApprove(Safety):
+        def approve(self, tool, args):
+            raise RuntimeError("policy backend down")
+
+    for safety in (Broken(), BrokenApprove()):
+        events = []
+        provider = FakeProvider([
+            {"role": "assistant", "tool_calls": [tool_call("c1", "echo", text="hi")]},
+            {"role": "assistant", "content": "ok"},
+        ])
+        res = Agent(provider, [echo_tool()], system="s", safety=safety,
+                    logger=lambda ev, **kw: events.append((ev, kw))).run_result("x")
+        assert res.answer == "ok" and res.counts["denied"] == 1
+        denied = [kw for ev, kw in events if ev == "denied"]
+        assert len(denied) == 1 and "RuntimeError" in denied[0]["why"]
+
+
+def test_denial_without_a_reviewer_says_so_to_the_model():
+    risky = Tool("danger", "", {"type": "object", "properties": {}}, lambda: "ran", risky=True)
+    provider = FakeProvider([
+        {"role": "assistant", "tool_calls": [tool_call("c1", "danger"), tool_call("c2", "danger", x="rm -rf /")]},
+        {"role": "assistant", "content": "ok"},
+    ])
+    risky.parameters["additionalProperties"] = True
+    Agent(provider, [risky], system="s").run("x")       # default Safety: nobody to ask
+    first, second = [m["content"] for m in provider.calls[1] if m.get("role") == "tool"]
+    assert "no reviewer is configured" in first and "host-destructive" not in first
+    assert "host-destructive" in second                 # a real deny match keeps its own message

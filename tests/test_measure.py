@@ -70,3 +70,65 @@ def test_provider_without_usage_gives_empty_usage():
     p = FakeProvider([{"role": "assistant", "content": "ok"}])  # no usage attribute
     res = Agent(p, [echo_tool()], system="s").run_result("x")
     assert res.usage == {} and res.ok
+
+
+def _trail(provider, **kw):
+    evs = []
+    res = Agent(provider, [echo_tool()], system="s",
+                logger=lambda ev, **f: evs.append({"event": ev, **f}), **kw).run_result("task")
+    return res, evs
+
+
+def test_invalid_arguments_leave_an_event():
+    for bad in ("{not json", "[1]"):
+        p = FakeProvider([
+            {"role": "assistant", "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "echo", "arguments": bad}}]},
+            {"role": "assistant", "content": "ok"},
+        ])
+        res, evs = _trail(p)
+        invalid = [e for e in evs if e["event"] == "tool_result" and e["kind"] == "invalid"]
+        assert res.counts["invalid"] == 1 and len(invalid) == 1, bad
+        assert invalid[0]["tool"] == "echo" and "JSON" in invalid[0]["output"]
+
+
+def test_compaction_call_is_recorded():
+    p = FakeProvider([
+        {"role": "assistant", "tool_calls": [tool_call("c1", "echo", text="x" * 400)]},
+        {"role": "assistant", "content": "SUMMARY"},   # the compaction call before turn 2
+        {"role": "assistant", "content": "done"},
+    ])
+    p.context_window = 150
+    from husk import Context
+    res, evs = _trail(p, context=Context(keep_last=1))
+    compact = [e for e in evs if e["event"] == "compact"]
+    assert compact and compact[0]["content"] == "SUMMARY" and compact[0]["error"] is None
+    assert all(e["run_id"] == res.run_id for e in evs)
+
+
+def test_degraded_answer_call_is_recorded_even_when_it_fails():
+    looping = {"role": "assistant", "tool_calls": [tool_call("c1", "echo", text="again")]}
+    res, evs = _trail(FakeProvider([looping, {"role": "assistant", "content": "best effort"}]),
+                      safety=Safety(max_steps=1))
+    ans = [e for e in evs if e["event"] == "degrade_answer"]
+    assert res.reason == "step_limit" and ans[0]["content"] == "best effort" and ans[0]["error"] is None
+
+    class Down:
+        context_window = 128000
+        def chat(self, messages, tools=None):
+            raise RuntimeError("503 upstream")
+    res, evs = _trail(Down())
+    ans = [e for e in evs if e["event"] == "degrade_answer"]
+    assert res.reason == "provider_error" and "503 upstream" in ans[0]["error"]
+
+
+def test_steps_counts_completed_model_turns():
+    one = FakeProvider([{"role": "assistant", "content": "hello"}])
+    assert _trail(one)[0].steps == 1                       # answered on the first turn
+    two = FakeProvider([{"role": "assistant", "tool_calls": [tool_call("c1", "echo", text="hi")]},
+                        {"role": "assistant", "content": "done"}])
+    res, evs = _trail(two)
+    assert res.steps == 2 and evs[-1]["steps"] == 2
+    looping = {"role": "assistant", "tool_calls": [tool_call("c1", "echo", text="again")]}
+    assert _trail(FakeProvider([looping]), safety=Safety(max_steps=3))[0].steps == 3   # step_limit
+    assert _trail(FakeProvider([looping]), safety=Safety(max_steps=0))[0].steps == 0   # never asked

@@ -45,10 +45,23 @@ def test_risky_tool_flag_requires_hitl():
     assert Safety(hitl=lambda p: False).approve(_t(risky=True), {}) is False
 
 
-def test_unattended_blocks_ask_but_runs_merely_risky():
-    s = Safety(hitl=None)  # unattended
-    assert s.approve(_t(risky=True), {}) is True            # merely risky -> runs
-    assert s.approve(_t(), {"command": "rm -rf /"}) is False  # deny -> blocked
+def test_default_has_no_reviewer_and_fails_closed():
+    # No reviewer configured: whatever needs review is denied, never auto-approved.
+    s = Safety(allow=[r"ls( -\w+)*"])
+    assert s.approve(_t(), {"command": "ls -la"}) is True
+    assert s.approve(_t(), {"command": "ls; rm x"}) is False  # allowlist miss, nobody to ask
+    assert Safety().approve(_t(risky=True), {}) is False      # risky tool, nobody to ask
+    assert Safety().describe()["hitl"] is False
+
+
+def test_auto_approve_risky_is_an_explicit_opt_in():
+    s = Safety(auto_approve_risky=True, allow=[r"ls( -\w+)*"])  # unattended
+    assert s.approve(_t(risky=True), {"command": "ls"}) is True          # merely risky -> runs
+    assert s.approve(_t(risky=True), {"command": "ls; rm x"}) is False   # allowlist miss -> still denied
+    assert s.approve(_t(), {"command": "rm -rf /"}) is False             # deny -> blocked
+    ask = Safety(auto_approve_risky=True, rules=[lambda tool, args: "ask"])
+    assert ask.approve(_t(risky=True), {}) is False                      # a rule's 'ask' -> still denied
+    assert s.describe()["auto_approve_risky"] is True
 
 
 def test_allowlist_requires_every_leaf_to_match():
@@ -77,3 +90,22 @@ def test_subclass_approve_override_is_honored():
             return False
     ok, why = Paranoid().check(_t(), {"command": "ls"})
     assert ok is False and "custom" in why
+
+
+def test_subclass_approve_that_raises_is_a_denial():
+    class Broken(Safety):
+        def approve(self, tool, args):
+            raise RuntimeError("policy backend down")
+    ok, why = Broken().check(_t(), {"command": "ls"})
+    assert ok is False and "RuntimeError" in why
+
+
+def test_obvious_root_wipe_variants_are_denied():
+    s = Safety(hitl=lambda prompt: True)
+    for cmd in ("rm -r -f /", "rm -f -r ~", "rm --recursive --force /", "rm -rf --no-preserve-root /",
+                "find / -delete", "find ~ -delete"):
+        assert s.decide(_t(), {"command": cmd})[0] == "deny", cmd
+    # A find with a filter before -delete is ordinary cleanup, not a wipe: it must not be hard-denied.
+    for cmd in ("rm -r -f /tmp/x", "rm -f -r build", "find /tmp -delete", "find . -name '*.pyc' -delete",
+                "find / -name core", "find ~ -name '*.pyc' -delete", "find / -xdev -name '*.tmp' -delete"):
+        assert s.decide(_t(), {"command": cmd})[0] != "deny", cmd

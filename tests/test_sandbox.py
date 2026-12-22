@@ -55,3 +55,33 @@ def test_describe_reports_not_isolated_on_local():
     with Sandbox(backend="local") as sb:
         d = sb.describe()
     assert d["backend"] == "local" and d["isolated"] is False
+
+
+def _fake_docker(monkeypatch, script):
+    """Stand in for the docker CLI: any `docker ...` call runs `python -c script`."""
+    import subprocess
+    import sys
+    real = subprocess.Popen
+
+    def popen(argv, *a, **kw):
+        if argv[0] == "docker":
+            argv = [sys.executable, "-c", script]
+        return real(argv, *a, **kw)
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    sb = Sandbox(backend="docker", max_capture=50_000)
+    sb._cid = "fake"  # as if __enter__ had started a container
+    return sb
+
+
+def test_docker_tier_output_is_bounded(monkeypatch):
+    sb = _fake_docker(monkeypatch, "print('x'*5000000)")
+    code, out = sb.exec("anything")
+    assert code == 0 and len(out) < 120_000 and "bytes dropped" in out
+
+
+def test_docker_tier_reports_kill_and_exit_code(monkeypatch):
+    code, out = _fake_docker(monkeypatch, "import sys;print('partial');sys.exit(137)").exec("x", timeout=3)
+    assert code == 124 and "partial" in out and "killed" in out
+    code, out = _fake_docker(monkeypatch, "import sys;sys.stderr.write('oops');sys.exit(2)").exec("x")
+    assert code == 2 and "oops" in out

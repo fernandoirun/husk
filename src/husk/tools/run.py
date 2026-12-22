@@ -1,5 +1,6 @@
-"""A generic shell tool. Every command runs *inside the sandbox*, never on the
-bare host; output is truncated. The only tool the core ships with.
+"""A generic shell tool. Every command goes through the Sandbox it is bound to
+(a Docker container, or the unisolated local fallback if that was chosen);
+output is truncated. The only tool the core ships with.
 """
 from __future__ import annotations
 
@@ -21,7 +22,8 @@ def make_run_tool(sandbox, *, timeout: float = 60.0, max_output: int = 4000, ris
     """Build a ``run`` tool bound to a live :class:`~husk.sandbox.container.Sandbox`.
 
     risky defaults to True: shell execution always passes through the safety
-    layer's approval path (which auto-approves unless a HITL hook is set).
+    layer's approval path (denied unless a reviewer approves it or the caller
+    set ``Safety(auto_approve_risky=True)``).
     """
 
     def run(command: str) -> str:

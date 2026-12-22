@@ -26,7 +26,7 @@ instalarlo (`pip install -e .`), igual que hará un usuario real.
 ## 3. Presupuesto de minimalismo como test de CI
 
 **Decisión:** `tests/test_loc_budget.py` falla si el núcleo supera **800 SLOC**
-o **3 dependencias** de runtime. Estado actual: **609 SLOC, 1 dependencia**
+o **3 dependencias** de runtime. Estado actual: **772 SLOC, 1 dependencia**
 (httpx).
 **Por qué:** el minimalismo es la tesis del proyecto. Una intención escrita en
 el README se erosiona; un test que rompe el build es un **invariante
@@ -91,10 +91,15 @@ sea cual sea la tarea (`rm -rf /`, `mkfs`, fork bomb, `shutdown`…). Cualquier
 política más específica es un plugin, no núcleo.
 **Por qué:** el núcleo es agnóstico de dominio; meter reglas de un dominio
 concreto rompería esa neutralidad.
-**HITL:** `Safety.hitl` es un `callable(prompt) -> bool`. Por defecto aprueba
-(ejecución no interactiva); la CLI con `--approve` lo sustituye por una
-confirmación real. Las herramientas marcadas `risky=True` pasan siempre por ese
-filtro (la de shell lo está por defecto).
+**HITL:** `Safety.hitl` es un `callable(prompt) -> bool`. Por defecto no hay
+revisor y todo lo que necesita revisión se **deniega** (una herramienta
+`risky`, un comando fuera de la allowlist, una regla que responde `ask`).
+`Safety(auto_approve_risky=True)` es la opción explícita para que una
+herramienta que solo es `risky` se ejecute sin revisor; lo demás sigue
+denegado. La CLI la activa cuando no se pasa `--approve` (su única herramienta
+es el shell) y con `--approve` pone una confirmación real. Las herramientas
+marcadas `risky=True` pasan siempre por ese filtro (la de shell lo está por
+defecto).
 **Límite honesto:** la deny-list **no** es la frontera de seguridad; lo es el
 sandbox. La deny-list es un filtro barato y un disparador de HITL.
 
@@ -121,8 +126,11 @@ intermedio conserva lo útil y reduce el coste.
 ## 10. Logging en JSONL, una línea por evento (`cli.py`)
 
 **Decisión:** cada evento (`run_start`, `assistant`, `tool_call`,
-`tool_result`, `denied`, `provider_error`, `degrade`, `run_end`) es un objeto
-JSON en su propia línea.
+`tool_result`, `denied`, `provider_error`, `compact`, `degrade`,
+`degrade_answer`, `run_end`) es un objeto JSON en su propia línea. Toda llamada
+al modelo deja evento (también el resumen de la compactación y la respuesta
+degradada, con su error si falla) y toda llamada a herramienta también (las de
+argumentos inválidos salen como `tool_result` con `kind="invalid"`).
 **Por qué:** auditable y reproducible. JSONL se filtra con `grep`, se compara
 con `diff` y se procesa en streaming. Por defecto va a stderr y `--log fichero`
 lo manda a disco; el log nunca se mezcla con la respuesta final (stdout).
@@ -166,7 +174,7 @@ pero no suficientes.
 Tras un segundo análisis línea a línea (6 lentes independientes + síntesis +
 crítica) se amplió el núcleo en dos frentes, sin romper la API pública (todo
 aditivo) y con un paso de limpieza previo que liberó presupuesto (609 → 560
-antes de añadir nada; final 675/800, sigue con 1 dependencia).
+antes de añadir nada; final 751/800, sigue con 1 dependencia).
 
 **Contrato del bucle más fuerte (`loop.py`, `tools/base.py`, `safety.py`):**
 - El `_dispatch` nunca lanza ante argumentos mal formados: un dict en vez de
@@ -233,6 +241,30 @@ plugins y medirlos en benchmarks públicos.
 
 **Resultado v2:** 609 → 751 SLOC (< 800), 1 dependencia, 56 tests, API pública
 aditiva (solo crece). Versión 0.2.0.
+
+## 14. Revisión de coherencia entre README y código
+
+Una auditoría comparó lo que afirma el README con lo que hace el código. Lo
+que cambió en el núcleo (751 → 772 SLOC, misma dependencia). Como el valor por
+defecto de `Safety` cambia de comportamiento, la versión pasa a **0.3.0**
+(`CHANGELOG.md`):
+
+- **Seguridad:** sin revisor, lo que necesita revisión se deniega (ver #8);
+  una política que lanza una excepción cuenta como denegación y queda en el
+  log; la deny-list cubre dos variantes obvias más y se dice sin rodeos que no
+  es una frontera.
+- **Traza:** dejan evento los argumentos inválidos, el resumen de la
+  compactación y la respuesta degradada (ver #10). `Context.fit` y `ask`
+  aceptan un `log` opcional para ello.
+- **Medición:** `RunResult.steps` cuenta los turnos de modelo completados
+  (antes valía 0 si el run acababa en el primero).
+- **Sandbox:** el tier Docker acota la salida capturada igual que el local.
+
+Lo que solo se documentó: el límite de tiempo se comprueba entre turnos, así
+que un run puede pasarse lo que duren una petición al modelo y las
+herramientas de ese turno; el contenedor Docker real no tiene test automático;
+el cliente del proveedor solo se prueba contra un transporte simulado; y las
+herramientas de plugin se ejecutan en el proceso del host, no en el sandbox.
 
 ## Próximos pasos
 

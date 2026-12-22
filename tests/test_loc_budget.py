@@ -40,3 +40,11 @@ def test_runtime_dependency_budget():
     data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     deps = data["project"]["dependencies"]
     assert len(deps) <= MAX_DEPS, f"{len(deps)} runtime deps > {MAX_DEPS}: {deps}"
+
+
+def test_package_and_pyproject_agree_on_the_version():
+    import husk
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert husk.__version__ == data["project"]["version"]
+    # 0.3.0 changed the Safety default (breaking); the changelog must say so for this version.
+    assert f"## {husk.__version__}" in (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
