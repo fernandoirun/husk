@@ -1,5 +1,6 @@
-"""A generic shell tool. Every command runs *inside the sandbox*, never on the
-bare host; output is truncated. The only tool the core ships with.
+"""A generic shell tool. Every command goes through the Sandbox it is bound to
+(a Docker container, or the unisolated local fallback if that was chosen);
+output is truncated. The only tool the core ships with.
 """
 from __future__ import annotations
 

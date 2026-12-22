@@ -26,7 +26,7 @@ instalarlo (`pip install -e .`), igual que hará un usuario real.
 ## 3. Presupuesto de minimalismo como test de CI
 
 **Decisión:** `tests/test_loc_budget.py` falla si el núcleo supera **800 SLOC**
-o **3 dependencias** de runtime. Estado actual: **609 SLOC, 1 dependencia**
+o **3 dependencias** de runtime. Estado actual: **770 SLOC, 1 dependencia**
 (httpx).
 **Por qué:** el minimalismo es la tesis del proyecto. Una intención escrita en
 el README se erosiona; un test que rompe el build es un **invariante
@@ -174,7 +174,7 @@ pero no suficientes.
 Tras un segundo análisis línea a línea (6 lentes independientes + síntesis +
 crítica) se amplió el núcleo en dos frentes, sin romper la API pública (todo
 aditivo) y con un paso de limpieza previo que liberó presupuesto (609 → 560
-antes de añadir nada; final 675/800, sigue con 1 dependencia).
+antes de añadir nada; final 751/800, sigue con 1 dependencia).
 
 **Contrato del bucle más fuerte (`loop.py`, `tools/base.py`, `safety.py`):**
 - El `_dispatch` nunca lanza ante argumentos mal formados: un dict en vez de
@@ -241,6 +241,28 @@ plugins y medirlos en benchmarks públicos.
 
 **Resultado v2:** 609 → 751 SLOC (< 800), 1 dependencia, 56 tests, API pública
 aditiva (solo crece). Versión 0.2.0.
+
+## 14. Revisión de coherencia entre README y código
+
+Una auditoría comparó lo que afirma el README con lo que hace el código. Lo
+que cambió en el núcleo (751 → 770 SLOC, misma dependencia):
+
+- **Seguridad:** sin revisor, lo que necesita revisión se deniega (ver #8);
+  una política que lanza una excepción cuenta como denegación y queda en el
+  log; la deny-list cubre dos variantes obvias más y se dice sin rodeos que no
+  es una frontera.
+- **Traza:** dejan evento los argumentos inválidos, el resumen de la
+  compactación y la respuesta degradada (ver #10). `Context.fit` y `ask`
+  aceptan un `log` opcional para ello.
+- **Medición:** `RunResult.steps` cuenta los turnos de modelo completados
+  (antes valía 0 si el run acababa en el primero).
+- **Sandbox:** el tier Docker acota la salida capturada igual que el local.
+
+Lo que solo se documentó: el límite de tiempo se comprueba entre turnos, así
+que un run puede pasarse lo que duren una petición al modelo y las
+herramientas de ese turno; el contenedor Docker real no tiene test automático;
+el cliente del proveedor solo se prueba contra un transporte simulado; y las
+herramientas de plugin se ejecutan en el proceso del host, no en el sandbox.
 
 ## Próximos pasos
 
