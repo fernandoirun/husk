@@ -120,3 +120,15 @@ def test_degraded_answer_call_is_recorded_even_when_it_fails():
     res, evs = _trail(Down())
     ans = [e for e in evs if e["event"] == "degrade_answer"]
     assert res.reason == "provider_error" and "503 upstream" in ans[0]["error"]
+
+
+def test_steps_counts_completed_model_turns():
+    one = FakeProvider([{"role": "assistant", "content": "hello"}])
+    assert _trail(one)[0].steps == 1                       # answered on the first turn
+    two = FakeProvider([{"role": "assistant", "tool_calls": [tool_call("c1", "echo", text="hi")]},
+                        {"role": "assistant", "content": "done"}])
+    res, evs = _trail(two)
+    assert res.steps == 2 and evs[-1]["steps"] == 2
+    looping = {"role": "assistant", "tool_calls": [tool_call("c1", "echo", text="again")]}
+    assert _trail(FakeProvider([looping]), safety=Safety(max_steps=3))[0].steps == 3   # step_limit
+    assert _trail(FakeProvider([looping]), safety=Safety(max_steps=0))[0].steps == 0   # never asked

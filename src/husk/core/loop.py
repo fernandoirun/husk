@@ -76,30 +76,31 @@ class Agent:
                 usage=res.usage, counts=res.counts, records=records, score=res.score)
             return res
 
-        step = 0
+        done = 0  # model turns completed; reported as RunResult.steps
         for step in range(self.safety.max_steps):
             if time.monotonic() - start > self.safety.wall_clock_s:
-                return end(self._finish(messages, "timeout", log), "timeout", step)
+                return end(self._finish(messages, "timeout", log), "timeout", done)
             specs = self._tool_specs()
             messages = self.context.fit(messages, self.provider, specs, log=log)
             try:
                 msg = self.provider.chat(messages, tools=specs)
             except Exception as e:
                 log("provider_error", step=step, error=f"{type(e).__name__}: {e}")
-                return end(self._finish(messages, "provider_error", log), "provider_error", step)
+                return end(self._finish(messages, "provider_error", log), "provider_error", done)
             messages.append(msg)
+            done = step + 1
             calls = msg.get("tool_calls") or []
             log("assistant", step=step, content=msg.get("content"),
                 tool_calls=[(c.get("function") or {}).get("name") for c in calls],
                 message=msg, meta=getattr(self.provider, "last_meta", None))
             if not calls:
-                return end(msg.get("content") or "", "final", step)
+                return end(msg.get("content") or "", "final", done)
             for i, call in enumerate(calls):
                 if not call.get("id"):  # some OpenAI-compatible servers omit ids
                     call["id"] = f"call_{step}_{i}"
                 result = self._dispatch(call, log, counts, records)
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
-        return end(self._finish(messages, "step_limit", log), "step_limit", step)
+        return end(self._finish(messages, "step_limit", log), "step_limit", done)
 
     def _dispatch(self, call: dict, log, counts: Counter, records: list) -> str:
         """Validate, authorise and execute one tool call. Never raises."""

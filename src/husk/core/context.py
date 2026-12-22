@@ -16,6 +16,7 @@ class RunResult:
     ``Agent.run`` returns; ``reason`` is the termination cause.
 
     reason: final | step_limit | timeout | provider_error
+    steps: model turns completed (the degraded last answer is not a turn)
     usage: provider-reported token/time deltas (empty if unreported)
     counts: tool_calls, ok, error, invalid, denied
     records: structured (dict/list) tool results, kept verbatim
