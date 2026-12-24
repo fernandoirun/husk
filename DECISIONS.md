@@ -26,7 +26,7 @@ instalarlo (`pip install -e .`), igual que hará un usuario real.
 ## 3. Presupuesto de minimalismo como test de CI
 
 **Decisión:** `tests/test_loc_budget.py` falla si el núcleo supera **800 SLOC**
-o **3 dependencias** de runtime. Estado actual: **772 SLOC, 1 dependencia**
+o **3 dependencias** de runtime. Estado actual: **776 SLOC, 1 dependencia**
 (httpx).
 **Por qué:** el minimalismo es la tesis del proyecto. Una intención escrita en
 el README se erosiona; un test que rompe el build es un **invariante

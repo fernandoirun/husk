@@ -11,7 +11,7 @@ a neutral foundation: domain-specific capabilities are added as plugins without
 touching the core.
 
 ```
-core SLOC: 772 / 800      runtime deps: 1 (httpx)      python: 3.11+
+core SLOC: 776 / 800      runtime deps: 1 (httpx)      python: 3.11+
 ```
 
 ![The offline demo: the agent writes a script, runs it and reports the result, with every step in the audit trail](assets/demo.png)
