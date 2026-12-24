@@ -68,32 +68,35 @@ def _kill_tree(p: subprocess.Popen) -> None:
         p.kill()
 
 
-def _pump(stream, cap: int, out: dict) -> None:
-    """Drain `stream` into a bounded head+tail buffer (memory-safe on floods)."""
+def _pump(stream, cap: int, out: dict, lock) -> None:
+    """Drain `stream` into a bounded head+tail buffer (memory-safe on floods).
+    `out` is current after every chunk: EOF may never come if a detached child
+    keeps the pipe open, so read it under `lock`."""
     half, head, tail, tail_len, total = cap // 2, bytearray(), collections.deque(), 0, 0
     while True:
-        chunk = stream.read(65536)
+        chunk = stream.read1(65536)  # read() would block until 64 KiB or EOF
         if not chunk:
             break
-        total += len(chunk)
-        if len(head) < half:
-            take = half - len(head)
-            head += chunk[:take]
-            chunk = chunk[take:]
-        if chunk:
-            tail.append(chunk)
-            tail_len += len(chunk)
-            while tail_len > half and len(tail) > 1:
-                tail_len -= len(tail.popleft())
-    out.update(head=bytes(head), tail=b"".join(tail), total=total)
+        with lock:
+            total += len(chunk)
+            if len(head) < half:
+                take = half - len(head)
+                head += chunk[:take]
+                chunk = chunk[take:]
+            if chunk:
+                tail.append(chunk)
+                tail_len += len(chunk)
+                while tail_len > half and len(tail) > 1:
+                    tail_len -= len(tail.popleft())
+            out.update(head=head, tail=tail, total=total)
 
 
 def _bounded_run(argv, cwd, env, timeout, cap) -> tuple[int | None, bytes]:
     """Run argv with a real timeout and bounded output. code is None on timeout."""
     p = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **_GROUP)
-    buf: dict = {}
-    pump = threading.Thread(target=_pump, args=(p.stdout, cap, buf), daemon=True)
+    buf, lock = {}, threading.Lock()
+    pump = threading.Thread(target=_pump, args=(p.stdout, cap, buf, lock), daemon=True)
     pump.start()
     try:
         code = p.wait(timeout)
@@ -101,7 +104,8 @@ def _bounded_run(argv, cwd, env, timeout, cap) -> tuple[int | None, bytes]:
         code = None
     _kill_tree(p)  # reap orphans even on a clean exit, so none keep the pipe/cwd
     pump.join(2)
-    head, tail, total = buf.get("head", b""), buf.get("tail", b""), buf.get("total", 0)
+    with lock:
+        head, tail, total = bytes(buf.get("head", b"")), b"".join(buf.get("tail", ())), buf.get("total", 0)
     dropped = total - len(head) - len(tail)
     mid = f"\n...[{dropped} bytes dropped]...\n".encode() if dropped > 0 else b""
     return code, head + mid + tail

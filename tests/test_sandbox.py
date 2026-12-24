@@ -39,6 +39,24 @@ def test_output_is_bounded():
     assert len(out) < 120_000 and "bytes dropped" in out
 
 
+def test_output_survives_a_detached_child_that_keeps_the_pipe_open(tmp_path):
+    # Like a daemon: it leaves the process group, so the cleanup kill misses it,
+    # and it inherits stdout, so the pipe never reaches EOF while it lives.
+    script = tmp_path / "start_server.py"
+    script.write_text(
+        "import os, subprocess, sys\n"
+        "print('server started', flush=True)\n"
+        "detach = {'creationflags': 0x208} if os.name == 'nt' else {'start_new_session': True}\n"
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(6)'],\n"
+        "                 stdout=sys.stdout, cwd=sys.prefix, **detach)\n", encoding="utf-8")
+    with Sandbox(backend="local") as sb:
+        t0 = time.monotonic()
+        code, out = sb.exec(f'python "{script.as_posix()}"')
+        elapsed = time.monotonic() - t0
+    assert code == 0 and "server started" in out
+    assert elapsed < 5  # did not wait for the child to exit
+
+
 def test_exec_before_enter_raises():
     import pytest
     with pytest.raises(RuntimeError, match="not started"):
