@@ -1,258 +1,141 @@
 # Decisiones de diseño
 
-Cada entrada recoge una decisión, su razón y, cuando las hubo, las alternativas
-descartadas. El formato es un ADR ligero (Architecture Decision Record).
-
----
+El código cita estos números en los docstrings.
 
 ## 1. Nombre: `husk`
 
-*Husk* es "cáscara": la capa fina que va alrededor del modelo. El LLM pone la
-capacidad y `husk` la estructura que lo convierte en un agente. El nombre es
-corto, se puede importar (`import husk`) y no está atado a ningún dominio, porque
-la especialización vive en paquetes de plugins y no en el núcleo.
+Es «cáscara» en inglés, lo que va alrededor del modelo.
 
 ## 2. Layout `src/`
 
-El código vive en `src/husk/`. Así los tests no pueden importar por error el
-código del directorio: para importar `husk` hay que instalarlo
-(`pip install -e .`), igual que hará un usuario real.
+Así los tests no importan sin querer el código de la carpeta. Hay que instalarlo con
+`pip install -e .`, como cualquiera que lo use.
 
 ## 3. Límite de tamaño comprobado en CI
 
-`tests/test_loc_budget.py` falla si el núcleo supera **800 SLOC** o
-**3 dependencias** de runtime. Ahora mismo tiene **776 SLOC y 1 dependencia**
-(httpx). Que el núcleo sea pequeño es la idea central del proyecto, y si solo se
-dice en el README, con el tiempo se deja de cumplir.
-
-Se cuentan las líneas que no están vacías ni son comentarios, y los docstrings
-también, que es el criterio más estricto. Las dependencias de *build* (hatchling)
-y de *dev* (pytest) no cuentan.
+`tests/test_loc_budget.py` falla si el núcleo pasa de 800 SLOC o de 3 dependencias de
+runtime. Ahora va por 776 y una. Los docstrings cuentan, las líneas en blanco y los
+comentarios no. Es un test porque un límite que solo está en el README se acaba
+olvidando.
 
 ## 4. Una sola dependencia de runtime: `httpx`
 
-httpx aporta timeouts y un cliente HTTP sólido. Docker se controla por su CLI
-(subprocess) y no con la librería `docker` de Python, que arrastra mucho para lo
-que ya hacen `docker run` y `docker exec`. Cada dependencia añade peso y
-superficie de ataque, y es otra cosa que se puede romper.
+A Docker se le llama por su CLI. La librería `docker` de Python arrastra mucho para lo
+que hace falta aquí, que es `docker run` y `docker exec`.
 
-También se descartó el SDK oficial de OpenAI, que ataría el proyecto a un
-proveedor y a su ritmo de releases. `/chat/completions` es un estándar de facto y
-se habla a mano en ~50 líneas.
+El SDK de OpenAI tampoco está, porque ataría husk a un proveedor y a sus versiones. El
+cliente de `/chat/completions` son unas cien líneas en `openai_compat.py`, con los
+reintentos incluidos.
 
 ## 5. Bucle ReAct propio (`core/loop.py`)
 
-Se envía la conversación al modelo. Si pide herramientas, se ejecutan y se le
-devuelven las observaciones; si no, esa es la respuesta final. Un agente no es
-mucho más que un prompt, un bucle, una ventana de contexto y un parser de
-acciones, y el bucle tiene que poder leerse de un vistazo (~100 SLOC). Frameworks
-como LangChain lo esconden tras capas de abstracción que aquí no hacen falta.
+Se manda la conversación al modelo. Si pide herramientas, se ejecutan y se le devuelve
+lo que ha salido. Si no pide ninguna, esa es la respuesta. Para eso no me hace falta
+LangChain, que lo esconde debajo de varias capas. El fichero entero son 156 SLOC, con el
+log y los contadores.
 
-`_dispatch` nunca lanza excepciones. Si una herramienta falla, o el modelo emite
-una llamada mal formada (sin `id`, sin nombre, JSON inválido), el error se
-convierte en una observación de texto para que el modelo lo corrija.
+Los modelos a veces llaman a una herramienta que no existe o mandan un JSON roto.
+`_dispatch` no lanza una excepción en esos casos, les devuelve el error en texto y que lo
+corrijan.
 
 ## 6. Última respuesta al llegar a un límite
 
-Al agotar el límite de pasos o el timeout, o ante un error del proveedor (429,
-5xx, red), no se lanza una excepción: se pide al modelo una última respuesta con
-lo que tenga, sin más herramientas. Un agente choca con estos límites
-constantemente, y una respuesta parcial es mucho más útil que un stack trace.
+Un agente se queda sin pasos o sin tiempo cada dos por tres, y con una excepción se
+perdería lo que llevaba hecho. Se le pide una última respuesta sin herramientas. Con un
+fallo del proveedor, igual.
 
 ## 7. Sandbox de dos niveles (`sandbox/container.py`)
 
-- Tier 1: contenedor Docker efímero y endurecido. Sin red, usuario no-root,
-  `--cap-drop ALL`, `no-new-privileges`, rootfs de solo lectura con tmpfs en
-  `/work` y `/tmp`, límites de CPU/memoria/PIDs y `--rm`. El timeout se aplica
-  dentro del contenedor (`timeout -s KILL`), así que un comando colgado muere de
-  verdad y no solo su cliente.
-- Tier 0: subprocess en un directorio temporal del host, con un aviso de que
-  **no hay aislamiento**. Prefiere un shell POSIX; si solo hay `cmd.exe`, se le
-  indica al modelo en el prompt de sistema (`shell_hint`). Cada comando se
-  escribe a un script temporal y se ejecuta el fichero, lo que evita los
-  problemas de comillas de Windows (`list2cmdline`).
+El tier 1 es un contenedor de Docker que se borra al acabar. Va sin red, con usuario
+no-root, `--cap-drop ALL`, `no-new-privileges`, el disco en solo lectura menos dos tmpfs
+(`/work` y `/tmp`) y límites de CPU, memoria y PIDs. El timeout se aplica dentro del
+contenedor con `timeout -s KILL`. Desde fuera solo se mata el cliente de `docker exec` y
+el comando sigue corriendo.
 
-El tier 0 existe para poder desarrollar y testear en una máquina sin Docker, y no
-es apto para comandos no confiables. `auto` comprueba que el demonio de Docker
-responde (`docker info`), no solo que exista el binario.
+El tier 0 es un subprocess en una carpeta temporal del host, para poder desarrollar y
+pasar los tests en una máquina sin Docker. No aísla nada, y lo avisa. Cada comando se
+escribe en un script y se ejecuta el fichero, porque en Windows `list2cmdline` da
+problemas con las comillas. Si solo hay `cmd.exe` se le dice al modelo en el prompt, para
+que no mande `ls` ni `cat`.
+
+Para elegir se mira `docker info`. Que esté el binario no quiere decir que el demonio
+esté encendido.
 
 ## 8. Deny-list genérica y revisor humano (`core/safety.py`)
 
-La deny-list solo bloquea acciones peligrosas para el host, sea cual sea la tarea
-(`rm -rf /`, `mkfs`, fork bomb, `shutdown`…). El núcleo no sabe de dominios, así
-que una política más específica tiene que ir en un plugin. La deny-list es un
-filtro barato y no sirve como frontera de seguridad: la frontera es el sandbox.
+La deny-list tiene cosas que se cargan el host sea cual sea la tarea: `rm -rf /`, `mkfs`,
+una fork bomb, `shutdown`. Se salta escribiendo la orden de otra manera, el que aísla es
+el contenedor. Las reglas de un dominio concreto las pone el plugin con `Safety.rules`.
 
-El revisor es `Safety.hitl`, un `callable(prompt) -> bool`. Por defecto no hay
-ninguno y todo lo que necesita revisión se deniega: una herramienta `risky`,
-un comando fuera de la allowlist, una regla que responde `ask`. Con
-`Safety(auto_approve_risky=True)` se ejecuta sin revisor una herramienta que solo
-es `risky`; lo demás sigue denegado. La CLI activa esa opción cuando no se pasa
-`--approve`, porque su única herramienta es el shell, y con `--approve` pone una
-confirmación real. Las herramientas marcadas `risky=True` pasan siempre por ese
-filtro (la de shell lo está por defecto).
+El orden es deny, ask, allowlist, allow de una regla, `risky`, allow.
+
+El revisor es `Safety.hitl`, una función que recibe un texto y devuelve sí o no. Si no hay
+revisor se deniega todo lo que tendría que ver. `Safety(auto_approve_risky=True)` deja
+pasar lo que solo es `risky`, y la CLI lo pone cuando no se usa `--approve`, porque su
+única herramienta es el shell y sin eso no podría hacer nada.
 
 ## 9. Compactación de contexto al 80% (`core/context.py`)
 
-Las ejecuciones largas desbordan la ventana. Se estiman los tokens (~4
-caracteres/token) y, al llegar al 80%, se compacta: quedan el prompt de sistema,
-la tarea original, un resumen del tramo intermedio (escrito por el propio LLM) y
-los últimos turnos. El resumen conserva lo útil de ese tramo y reduce el coste. La
-estimación es aproximada, pero basta para decidir cuándo compactar; un tokenizador
-real añadiría una dependencia.
+Al llegar al 80% de la ventana se quedan el prompt de sistema, la tarea, un resumen de
+lo de en medio que escribe el propio modelo y los últimos cuatro mensajes. Los tokens se
+estiman a 4 caracteres cada uno, contando también los `tool_calls` y las especificaciones
+de las herramientas, que en un agente son la mayor parte. Un tokenizador de verdad sería
+otra dependencia.
 
-- La estimación cuenta también los `tool_calls` y las especificaciones de las
-  herramientas; en un agente que usa herramientas, ahí está la mayor parte del
-  contenido.
-- La cola conservada nunca empieza por un mensaje `tool` huérfano: la API lo
-  rechaza si no va justo detrás del `assistant` con sus `tool_calls`.
-- El resumen se inserta con rol `user`, porque algunos proveedores (plantillas de
-  Ollama, gateways estrictos) ignoran o rechazan un segundo `system` que no va al
-  principio.
+Lo que se conserva no puede empezar por un mensaje `tool`, la API lo rechaza si no va
+detrás del `assistant` que lo pidió. El resumen va con rol `user` porque hay proveedores
+(plantillas de Ollama, gateways estrictos) que ignoran o rechazan un segundo `system`.
 
 ## 10. Logging en JSONL, una línea por evento (`cli.py`)
 
-Cada evento (`run_start`, `assistant`, `tool_call`, `tool_result`, `denied`,
-`provider_error`, `compact`, `degrade`, `degrade_answer`, `run_end`) es un objeto
-JSON en su propia línea. Toda llamada al modelo deja evento, también el resumen de
-la compactación y la respuesta degradada, con su error si falla. Las llamadas a
-herramientas también, y las de argumentos inválidos salen como `tool_result` con
-`kind="invalid"`.
-
-Se eligió JSONL porque se filtra con `grep`, se compara con `diff` y se procesa en
-streaming. Por defecto va a stderr y `--log fichero` lo manda a disco; nunca se
-mezcla con la respuesta final (stdout).
+Para usar `grep` y `diff`. Sale por stderr, o a un fichero con `--log`, y por stdout solo
+va la respuesta final.
 
 ## 11. Idioma
 
-Código, comentarios y README van en inglés, para una audiencia open source
-internacional. Este registro va en español.
+Código y README en inglés. Este fichero, en español.
 
 ## 12. Fallos corregidos tras la primera versión
 
-Tras la primera versión se revisó el código por áreas buscando cómo romperlo
-(bucle y protocolo, sandbox, multiplataforma, compactación, tests y
-empaquetado). Solo se aceptaron los fallos que se podían reproducir: salieron 16, más un
-17º que apareció al ejecutar en Windows real. Todos están corregidos y la mayoría
-tiene test:
+Se revisó el código por partes buscando cómo romperlo. Salieron 16 fallos que se podían
+reproducir y uno más al ejecutarlo en Windows. Un error del proveedor tumbaba la ejecución
+entera. Un HTTP 200 sin `choices`, que es como llegan algunos errores y los filtros de
+contenido, acababa en un `KeyError`. Con Docker instalado pero apagado no se pasaba bien
+al modo local. En Windows hubo que tocar sobre todo la codificación de la salida y el
+borrado de los temporales.
 
-- Las llamadas a herramientas mal formadas y los errores del proveedor ya no
-  tumban la ejecución; degradan.
-- Un HTTP 200 sin `choices` (errores pasados como 200, filtros de contenido,
-  respuestas vacías) da un error claro en vez de un `KeyError`.
-- En el sandbox, el timeout se aplica dentro del contenedor, que ahora está
-  endurecido; el fallback funciona con el demonio de Docker apagado y el setup
-  tiene timeout.
-- En Windows y otros sistemas: salida decodificada en UTF-8 con
-  `errors="replace"`, `PYTHONUTF8=1` en los procesos hijos, stdout tolerante a
-  cualquier carácter, limpieza de temporales que aguanta en Windows y ejecución
-  vía script temporal.
-- La estimación de contexto cuenta `tool_calls` y specs, y el resumen usa un rol
-  portable.
-
-El núcleo pasó de 488 a 609 SLOC. Casi todos los fallos estaban en los casos
-límite (red, respuestas raras del proveedor, el sistema operativo real). Algunos
-solo aparecen al ejecutar, así que con los tests y la revisión estática no basta.
-
----
+El núcleo pasó de 488 a 609 SLOC.
 
 ## 13. Cambios de la versión 0.2.0
 
-Tras repasar el código línea a línea por segunda vez, se amplió el núcleo sin romper
-la API pública: todo son añadidos. Una
-limpieza previa lo bajó de 609 a 560 SLOC, y con los cambios quedó en 751, con la
-misma dependencia y 56 tests.
+En la primera versión un `rm -rf /` pedía permiso, y el revisor por defecto era una
+función que siempre decía que sí. Desde la 0.2.0 la deny-list bloquea y no lo puede
+aprobar nadie. La allowlist siguió con el mismo problema hasta la 0.3.0.
 
-Bucle (`loop.py`, `tools/base.py`, `safety.py`):
+El sandbox local heredaba las variables del host, con la API key dentro, y ya no. Cuando
+no había Docker la CLI avisaba y seguía en el host. Ahora no arranca si no le pasas
+`--no-docker` o `--approve`.
 
-- El `_dispatch` nunca lanza ante argumentos mal formados: un dict en vez de
-  string, un JSON que no es objeto (`null`, `[1]`, `"x"`), o kwargs que el
-  esquema no declara (se descartan y se avisa al modelo).
-- Una herramienta que devuelve algo que no es string (dict/list/None) se
-  codifica a JSON en vez de romper la siguiente petición; los dict/list se
-  guardan además como resultado estructurado en `RunResult.records`.
-- La salida de toda herramienta se trunca en un mismo sitio (`clip`,
-  `Safety.max_output`), no solo la de shell.
-- Los nombres de herramienta se validan (`[A-Za-z0-9_-]{1,64}`) y el constructor
-  del `Agent` rechaza los duplicados.
-- Se sintetiza el `id` de una llamada cuando el servidor lo omite, para que los
-  turnos con varias llamadas sigan siendo válidos.
+Lo demás es para poder comparar plugins en benchmarks públicos. `Agent.run_result()`
+devuelve los pasos, el tiempo, los tokens y por qué acabó, y el log lleva un `config_sha`
+que agrupa los runs hechos con la misma configuración. Con `HUSK_PARAMS` se fijan la
+temperatura y la semilla.
 
-Proveedor (`providers/openai_compat.py`):
-
-- Reintentos acotados ante errores transitorios (429/5xx, errores de red), con
-  respeto a `Retry-After` y backoff; no reintenta si la cuota está agotada.
-- Los errores HTTP incluyen el cuerpo. El timeout y los reintentos se configuran
-  por entorno (`HUSK_TIMEOUT`, `HUSK_MAX_RETRIES`).
-- Los parámetros de muestreo se pueden fijar (`HUSK_PARAMS`, p. ej.
-  `temperature`, `seed`) para que un run sea repetible; nunca pueden sobrescribir
-  `model`/`messages`.
-- Se acumula el uso (`usage`: tokens de prompt/completion, cacheados y de
-  razonamiento, llamadas, tiempo, reintentos) y queda `last_meta` por llamada.
-
-Medición (`context.py`, `loop.py`, `cli.py`), para poder comparar cobertura, coste
-y tiempo de los plugins en benchmarks públicos:
-
-- `RunResult`: respuesta, razón de término (`final`/`step_limit`/`timeout`/
-  `provider_error`), pasos, tiempo, uso de tokens, conteos (ok/error/invalid/
-  denied) y resultados estructurados. `Agent.run()` sigue devolviendo el string;
-  `Agent.run_result()` devuelve el objeto completo. Es reentrante (sin estado por
-  run en `self`).
-- Cada evento del log lleva `run_id`. `run_start` incluye la versión y un
-  manifiesto con `config_sha`, que agrupa barridos de benchmark por configuración
-  y no lleva secretos. `run_end` se emite en toda salida con el `RunResult`. Con
-  eso un run se puede agrupar y reproducir desde su log.
-- El CLI devuelve códigos de salida (`0` final, `3` degradado, `4` error de
-  proveedor) para que un arnés distinga éxito de degradación.
-
-Seguridad (`safety.py`, `sandbox/container.py`, `cli.py`):
-
-- La política tiene precedencia fija (deny > ask > allowlist > regla-allow >
-  risky > allow). Un deny es un bloqueo duro y ni el revisor humano lo aprueba;
-  antes solo disparaba una aprobación que se respondía sola que sí. Los patrones
-  de deny cubren raíces del host en POSIX y Windows/Git-Bash (`/`, `~`, `/c/`,
-  `C:\`), sin falsos positivos en rutas normales.
-- `allow` pasa a ser una restricción por "hoja" de argumento (el comando entero
-  debe encajar), y las reglas de plugin (`rules`) permiten que la capa de
-  dominio imponga su propia política sin tocar el núcleo.
-- Si el hook HITL lanza una excepción, se deniega en vez de caerse. Sin terminal
-  para aprobar (no-TTY), también se deniega.
-- El subclaseo de `approve()` se sigue respetando como punto de decisión.
-- El sandbox local ya no hereda las variables del host, así que la API key no
-  llega a los comandos del modelo. `HOME` y los temporales quedan dentro del
-  sandbox, la salida en memoria está acotada y el timeout mata el árbol de
-  procesos (un proceso en segundo plano ya no sobrevive al timeout ni al cierre).
-  El script del comando vive fuera del directorio visible por el agente.
-- El CLI es fail-closed: sin Docker no ejecuta en el host salvo opt-in explícito
-  (`--no-docker` o `--approve`); `--require-isolation` exige Docker.
-- `Sandbox.describe()` y `Safety.describe()` alimentan el manifiesto (`config_sha`).
+Primero se limpió hasta 560 SLOC, y con todo esto quedó en 751.
 
 ## 14. Cambios de la versión 0.3.0
 
-Se comparó lo que afirma el README con lo que hace el código, y de ahí salieron
-estos cambios (751 → 772 SLOC, misma dependencia). La versión sube a **0.3.0**
-porque el valor por defecto de `Safety` cambia de comportamiento
-(`CHANGELOG.md`):
+Salen de comparar el README con el código. El principal es el de `Safety()`, que sin
+revisor ahora deniega (#8). Los otros dos que rompen cosas están en el `CHANGELOG.md`. El log se dejaba fuera los argumentos inválidos, el resumen de
+la compactación y la última respuesta.
 
-- Sin revisor, lo que necesita revisión se deniega (ver #8). Una política que
-  lanza una excepción cuenta como denegación y queda en el log. La deny-list
-  cubre dos variantes obvias más.
-- Dejan evento los argumentos inválidos, el resumen de la compactación y la
-  respuesta degradada (ver #10). `Context.fit` y `ask` aceptan un `log` opcional
-  para ello.
-- `RunResult.steps` cuenta los turnos de modelo completados (antes valía 0 si el
-  run acababa en el primero).
-- El tier Docker acota la salida capturada igual que el local.
-
-Otras cosas solo se documentaron. El límite de tiempo se comprueba entre turnos,
-así que un run puede pasarse lo que duren una petición al modelo y las
-herramientas de ese turno. El contenedor Docker real no tiene test automático y el
-cliente del proveedor solo se prueba contra un transporte simulado. Las
-herramientas de plugin se ejecutan en el proceso del host, no en el sandbox.
+En la deny-list entró `find / -delete`. La primera regla bloqueaba cualquier `find` con
+`-delete` que empezara en la raíz o en la carpeta del usuario, y ahí caía también una
+limpieza normal como `find ~ -name '*.pyc' -delete`. Se corrigió en otro commit 14
+minutos después, y ahora solo bloquea el que no lleva ningún filtro.
 
 ## Próximos pasos
 
-- Capa de herramientas especializadas como plugins, sin tocar el núcleo
-  (usa `tools=` / factorías que reciben el sandbox, `Safety.rules`, y retornos
-  dict/list que sobreviven en `RunResult.records`).
-- Un arnés `run_task(...)` y métricas reproducibles sobre benchmarks públicos.
+Medirlo en un benchmark público. Los adaptadores están en
+[husksec](https://github.com/fernandoirun/husksec), que es la primera capa de
+herramientas hecha encima.
