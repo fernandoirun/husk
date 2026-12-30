@@ -7,7 +7,7 @@ run something, husk runs it in a container, sends back what came out, and that g
 until the model has an answer or runs out of steps or time.
 
 Agent frameworks usually have tens of thousands of lines around that loop. I set a limit
-of 800 lines of code for the core, with a test that fails in CI if I go over it, and it's at 772 with
+of 800 lines of code for the core, with a test that fails in CI if I go over it, and it's at 776 with
 one dependency (httpx), so there isn't much room left. Whatever comes next goes outside,
 like [husksec](https://github.com/fernandoirun/husksec), which is husk with security
 tools and didn't need any change in here.

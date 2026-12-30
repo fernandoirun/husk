@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+Fixed:
+
+- Output is no longer lost when a command leaves a detached process holding the
+  pipe open, like a daemon. `Sandbox.exec` returned the exit code with no output.
+
 ## 0.3.0 (2026-12-22)
 
 Breaking:

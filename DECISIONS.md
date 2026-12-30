@@ -14,7 +14,7 @@ Así los tests no importan sin querer el código de la carpeta. Hay que instalar
 ## 3. Límite de tamaño comprobado en CI
 
 `tests/test_loc_budget.py` falla si el núcleo pasa de 800 SLOC o de 3 dependencias de
-runtime. Ahora va por 772 y una. Los docstrings cuentan, las líneas en blanco y los
+runtime. Ahora va por 776 y una. Los docstrings cuentan, las líneas en blanco y los
 comentarios no. Es un test porque un límite que solo está en el README se acaba
 olvidando.
 
